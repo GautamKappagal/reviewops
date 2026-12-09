@@ -23,6 +23,24 @@ pipeline {
       steps { sh 'docker build --target eval-gate -f app/Dockerfile .' }
     }
 
+    stage('Code review') {   // ReviewOps reviews its own change; Semgrep findings feed the reviewer
+      steps {
+        sh '''
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+          BASE=$(git merge-base HEAD origin/main 2>/dev/null || true)
+          if [ -z "$BASE" ] || [ "$BASE" = "$(git rev-parse HEAD)" ]; then BASE=$(git rev-parse HEAD~1); fi
+          # benchmark/ and app/tests/ contain deliberately vulnerable samples, so they are not reviewed
+          git diff "$BASE" HEAD -- . ':!benchmark' ':!app/tests' > change.diff
+          # --volumes-from: Jenkins runs in a container, so share its workspace volume with Semgrep
+          docker run --rm --volumes-from "$(hostname)" -w "$WORKSPACE" semgrep/semgrep:1.100.0 \
+            semgrep scan --config p/python --metrics=off --json --quiet \
+            --exclude benchmark --exclude app/tests -o semgrep.json || true
+          python3 ci/ci_review.py --diff change.diff --semgrep semgrep.json --out review.json --enforce
+        '''
+      }
+      post { always { archiveArtifacts artifacts: 'change.diff,semgrep.json,review.json', allowEmptyArchive: true } }
+    }
+
     stage('Build image') {
       steps {
         sh """docker build --target runtime --build-arg APP_VERSION=${IMAGE_TAG} \
@@ -30,10 +48,12 @@ pipeline {
       }
     }
 
-    stage('Trivy scan') {   // report-only for now; change --exit-code to 1 to enforce
+    stage('Trivy scan') {   // fail on fixable CRITICAL CVEs; HIGH is reported only
       steps {
-        sh """docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
-              image --exit-code 0 --severity HIGH,CRITICAL ${IMAGE_REPO}:${IMAGE_TAG}"""
+        sh """docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/ \
+              aquasec/trivy:latest image --scanners vuln --exit-code 0 --severity HIGH ${IMAGE_REPO}:${IMAGE_TAG}"""
+        sh """docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache/ \
+              aquasec/trivy:latest image --scanners vuln --exit-code 1 --ignore-unfixed --severity CRITICAL ${IMAGE_REPO}:${IMAGE_TAG}"""
       }
     }
 

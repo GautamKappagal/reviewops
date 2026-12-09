@@ -59,7 +59,7 @@ class FakeLLM:
     def complete(self, prompt: str, diff: str) -> str:
         comments = []
         for added in added_lines(diff):
-            if is_comment(added.text):  # mentioning eval() in a comment is not a bug
+            if is_comment(added.text):  # a comment that merely names a risky call is not a bug
                 continue
             for rule, severity, pattern, advice in RULES:
                 if pattern.search(added.text):
