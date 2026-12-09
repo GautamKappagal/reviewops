@@ -31,10 +31,10 @@ pipeline {
           if [ -z "$BASE" ] || [ "$BASE" = "$(git rev-parse HEAD)" ]; then BASE=$(git rev-parse HEAD~1); fi
           # benchmark/ and app/tests/ contain deliberately vulnerable samples, so they are not reviewed
           git diff "$BASE" HEAD -- . ':!benchmark' ':!app/tests' > change.diff
-          # --volumes-from: Jenkins runs in a container, so share its workspace volume with Semgrep
-          docker run --rm --volumes-from "$(hostname)" -w "$WORKSPACE" semgrep/semgrep:1.100.0 \
-            semgrep scan --config p/python --metrics=off --json --quiet \
-            --exclude benchmark --exclude app/tests -o semgrep.json || true
+          # Jenkins runs in a container, so stream the committed source into Semgrep instead of mounting it
+          git archive HEAD | docker run --rm -i --entrypoint sh semgrep/semgrep:1.100.0 -c \
+            "mkdir -p /src && cd /src && tar x && semgrep scan --config p/python --metrics=off --json --quiet \
+             --exclude benchmark --exclude app/tests" > semgrep.json
           python3 ci/ci_review.py --diff change.diff --semgrep semgrep.json --out review.json --enforce
         '''
       }
