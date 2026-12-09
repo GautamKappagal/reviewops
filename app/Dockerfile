@@ -1,6 +1,6 @@
+# syntax=docker/dockerfile:1
 # Build from the REPO ROOT:  docker build -f app/Dockerfile --target <stage> .
 # Stages: unit-test and eval-gate FAIL the build if tests/benchmark fail (used by Jenkins).
-# syntax=docker/dockerfile:1
 
 FROM python:3.12-slim AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/srv
