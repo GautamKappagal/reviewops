@@ -80,6 +80,26 @@ class ReviewerTests(unittest.TestCase):
         diff = "@@ -1,1 +1,2 @@\n x = 1\n+cur.execute(\"SELECT * FROM t WHERE n = %s\", (name,))\n"
         self.assertEqual(run_review({"diff": diff}, FakeLLM(), SETTINGS)["verdict"], "pass")
 
+    def _rules(self, added_line):
+        diff = f"@@ -1,1 +1,2 @@\n x = 1\n+{added_line}\n"
+        return [c["rule"] for c in run_review({"diff": diff}, FakeLLM(), SETTINGS)["comments"]]
+
+    def test_new_rules_flag_bugs(self):
+        self.assertEqual(self._rules("obj = pickle.loads(blob)"), ["insecure-deserialization"])
+        self.assertEqual(self._rules("cfg = yaml.load(text, Loader=yaml.Loader)"), ["insecure-deserialization"])
+        self.assertEqual(self._rules("app.run(debug=True)"), ["debug-mode-enabled"])
+        self.assertEqual(self._rules("api_key = random.randint(0, 10**9)"), ["weak-randomness"])
+
+    def test_new_rules_ignore_safe_code(self):
+        self.assertEqual(self._rules("cfg = yaml.safe_load(text)"), [])
+        self.assertEqual(self._rules("cfg = yaml.load(text, Loader=yaml.SafeLoader)"), [])
+        self.assertEqual(self._rules("token = secrets.token_hex(16)"), [])
+        self.assertEqual(self._rules("delay = random.random()"), [])
+
+    def test_comments_are_not_flagged(self):
+        self.assertEqual(self._rules("# never call eval(x) on user input"), [])
+        self.assertEqual(self._rules("x = eval(user_input)  # bad"), ["dangerous-eval"])
+
     def test_decide_verdict(self):
         self.assertEqual(decide_verdict([]), "pass")
         self.assertEqual(decide_verdict([{"severity": "low"}]), "warn")

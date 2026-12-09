@@ -1,0 +1,8 @@
+diff --git a/auth/reset.py b/auth/reset.py
+--- a/auth/reset.py
++++ b/auth/reset.py
+@@ -1,2 +1,4 @@
+ import random
++def make_reset_token():
++    reset_token = "".join(random.choice("0123456789abcdef") for _ in range(32))
++    return reset_token

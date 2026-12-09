@@ -1,0 +1,7 @@
+diff --git a/tools/backup.py b/tools/backup.py
+--- a/tools/backup.py
++++ b/tools/backup.py
+@@ -1,2 +1,4 @@
+ import os
++def backup(path):
++    os.system("tar czf /tmp/backup.tgz " + path)

@@ -1,0 +1,7 @@
+diff --git a/config/loader.py b/config/loader.py
+--- a/config/loader.py
++++ b/config/loader.py
+@@ -1,2 +1,4 @@
+ import yaml
++def read_config(text):
++    return yaml.safe_load(text)

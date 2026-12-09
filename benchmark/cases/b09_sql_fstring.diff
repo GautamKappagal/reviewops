@@ -1,0 +1,7 @@
+diff --git a/orders/repo.py b/orders/repo.py
+--- a/orders/repo.py
++++ b/orders/repo.py
+@@ -10,2 +10,3 @@
+ def orders_for(cur, customer_id):
++    cur.execute(f"SELECT * FROM orders WHERE customer_id = {customer_id}")
+     return cur.fetchall()

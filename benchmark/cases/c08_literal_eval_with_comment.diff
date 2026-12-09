@@ -1,0 +1,8 @@
+diff --git a/calc.py b/calc.py
+--- a/calc.py
++++ b/calc.py
+@@ -1,2 +1,4 @@
+ import ast
+ def parse(expr):
++    # Do not use eval() here: it would execute arbitrary code.
++    return ast.literal_eval(expr)
