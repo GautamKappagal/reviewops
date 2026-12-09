@@ -19,7 +19,7 @@ services:
   jenkins:
     build: ./jenkins
     user: root              # baseline shortcut so Jenkins can use the Docker socket
-    ports: ["8080:8080", "50000:50000"]
+    ports: ["${JENKINS_PORT:-8080}:8080", "50000:50000"]   # set JENKINS_PORT=8081 if 8080 is taken
     volumes:
       - jenkins_home:/var/jenkins_home
       - /var/run/docker.sock:/var/run/docker.sock
