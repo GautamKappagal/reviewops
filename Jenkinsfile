@@ -11,6 +11,7 @@ pipeline {
     DOCKERHUB_USER = 'your-dockerhub-username'          // TODO: set your Docker Hub user
     IMAGE_REPO     = "${DOCKERHUB_USER}/reviewops"
     IMAGE_TAG      = "${env.BUILD_NUMBER}"
+    VAULT_ADDR     = 'http://vault:8200'                // Vault service on the Compose network
   }
   stages {
     stage('Checkout')   { steps { checkout scm } }
@@ -57,10 +58,13 @@ pipeline {
       }
     }
 
-    stage('Push image') {   // TODO (week 2): read these credentials from Vault instead
+    stage('Push image') {   // Docker Hub credentials come from Vault (KV v2: secret/dockerhub)
       steps {
-        withCredentials([usernamePassword(credentialsId: 'dockerhub-creds',
-                                          usernameVariable: 'DH_USER', passwordVariable: 'DH_PASS')]) {
+        withVault(configuration: [vaultUrl: env.VAULT_ADDR, vaultCredentialId: 'vault-jenkins-token',
+                                  engineVersion: 2],
+                  vaultSecrets: [[path: 'secret/dockerhub', engineVersion: 2, secretValues: [
+                      [envVar: 'DH_USER', vaultKey: 'username'],
+                      [envVar: 'DH_PASS', vaultKey: 'password']]]]) {
           sh 'echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin'
           sh "docker push ${IMAGE_REPO}:${IMAGE_TAG} && docker push ${IMAGE_REPO}:latest"
         }
