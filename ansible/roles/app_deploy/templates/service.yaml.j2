@@ -2,7 +2,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ app_name }}{{ '-canary' if track == 'canary' else '' }}
-  namespace: {{ namespace }}
+  namespace: {{ k8s_namespace }}
 spec:
   type: {{ 'ClusterIP' if track == 'canary' else service_type }}
   selector:

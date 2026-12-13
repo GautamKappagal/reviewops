@@ -5,7 +5,7 @@
     api_version: apps/v1
     kind: Deployment
     name: "{{ app_name }}-canary"
-    namespace: "{{ namespace }}"
+    namespace: "{{ k8s_namespace }}"
 
 - name: Remove the canary Service
   kubernetes.core.k8s:
@@ -13,4 +13,4 @@
     api_version: v1
     kind: Service
     name: "{{ app_name }}-canary"
-    namespace: "{{ namespace }}"
+    namespace: "{{ k8s_namespace }}"

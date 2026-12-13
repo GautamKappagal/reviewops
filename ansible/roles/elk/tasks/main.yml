@@ -1,5 +1,5 @@
 ---
-# TODO: implement the 'elk' role.
-- name: Placeholder for the elk role
-  ansible.builtin.debug:
-    msg: "Role 'elk' is not implemented yet."
+- name: Deploy ELK stack to Kubernetes
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ playbook_dir }}/../elk/k8s/elk-stack.yaml"
