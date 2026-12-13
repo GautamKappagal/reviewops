@@ -1,0 +1,7 @@
+diff --git a/web/app.py b/web/app.py
+--- a/web/app.py
++++ b/web/app.py
+@@ -20,2 +20,3 @@
+ if __name__ == "__main__":
+-    app.run(host="0.0.0.0")
++    app.run(host="0.0.0.0", debug=True)

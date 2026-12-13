@@ -8,4 +8,4 @@
     - { role: k8s_cluster, tags: [k8s_cluster] }
     - { role: jenkins,     tags: [jenkins] }
     - { role: vault,       tags: [vault] }
-    - { role: elk,         tags: [elk] }
+    - { role: elk,         tags: [elk, never] }

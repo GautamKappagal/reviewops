@@ -1,0 +1,8 @@
+diff --git a/api/session.py b/api/session.py
+--- a/api/session.py
++++ b/api/session.py
+@@ -1,3 +1,5 @@
+ import base64
+ import pickle
++def load_session(cookie):
++    return pickle.loads(base64.b64decode(cookie))

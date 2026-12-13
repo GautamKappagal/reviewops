@@ -10,7 +10,8 @@ from .diffutil import added_lines
 # (rule id, severity, pattern, advice) applied to each ADDED line.
 RULES = [
     ("hardcoded-secret", "high",
-     re.compile(r"""(?i)(password|passwd|secret|api[_-]?key|token)\s*=\s*['"][^'"]{4,}['"]"""),
+     # (?![$]) skips shell/template references such as "$DB_PASS" or "$(cat ...)": they are not literals
+     re.compile(r"""(?i)(password|passwd|secret|api[_-]?key|token)\s*=\s*['"](?![$])[^'"]{4,}['"]"""),
      "Possible hard-coded credential. Load it from Vault or an environment variable instead."),
     ("dangerous-eval", "high",
      re.compile(r"\b(eval|exec)\s*\("),
@@ -27,7 +28,22 @@ RULES = [
     ("weak-hash", "medium",
      re.compile(r"hashlib\.(md5|sha1)\("),
      "MD5/SHA-1 are weak for security purposes. Use SHA-256 or a password hash such as bcrypt/argon2."),
+    ("insecure-deserialization", "high",
+     re.compile(r"\b(pickle|marshal)\.loads?\(|\byaml\.load\((?![^)]*SafeLoader)|\byaml\.unsafe_load\("),
+     "Deserializing untrusted data can execute arbitrary code. Use json or yaml.safe_load instead."),
+    ("debug-mode-enabled", "medium",
+     re.compile(r"\.run\(.*\bdebug\s*=\s*True|^\s*DEBUG\s*=\s*True\b"),
+     "Debug mode exposes stack traces and an interactive debugger. Keep it off outside local development."),
+    ("weak-randomness", "medium",
+     re.compile(r"(?i)(token|password|secret|otp|nonce|salt|key)\w*\s*=.*\brandom\.(random|randint|choice|choices|randrange|getrandbits)\("),
+     "The random module is predictable. Use the secrets module for tokens, passwords and keys."),
 ]
+
+COMMENT_PREFIXES = ("#", "//", "--", "/*")
+
+
+def is_comment(text: str) -> bool:
+    return text.lstrip().startswith(COMMENT_PREFIXES)
 
 
 class LLMClient(Protocol):
@@ -44,6 +60,8 @@ class FakeLLM:
     def complete(self, prompt: str, diff: str) -> str:
         comments = []
         for added in added_lines(diff):
+            if is_comment(added.text):  # a comment that merely names a risky call is not a bug
+                continue
             for rule, severity, pattern, advice in RULES:
                 if pattern.search(added.text):
                     comments.append({

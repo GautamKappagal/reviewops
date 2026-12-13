@@ -1,7 +1,7 @@
 ---
 app_name: reviewops
-namespace: reviewops
-image_repo: your-dockerhub-username/reviewops   # overridden by Jenkins with -e
+k8s_namespace: reviewops
+image_repo: aishdocked/reviewops   # overridden by Jenkins with -e
 image_tag: latest
 replicas: 2
 hpa_min: 2
@@ -9,6 +9,11 @@ hpa_max: 5
 hpa_cpu_target: 60
 llm_backend: fake
 prompt_version: v1
-service_type: NodePort
+# Docker Desktop Kubernetes publishes LoadBalancer ports on localhost (NodePorts are not reachable
+# from Windows), so the app is at http://localhost:30080. Use NodePort + node_port on other clusters.
+service_type: LoadBalancer
+service_port: 30080
 node_port: 30080
 deploy_mode: stable        # stable | canary | promote | discard
+ollama_url: "http://ollama:11434"
+ollama_model: "llama3.2:1b"

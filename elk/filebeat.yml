@@ -1,0 +1,20 @@
+filebeat.inputs:
+  - type: filestream
+    id: kubernetes-container-logs
+    paths:
+      - /var/log/containers/*.log
+    # /var/log/containers/*.log are symlinks into /var/log/pods; filestream skips symlinks by default
+    prospector.scanner.symlinks: true
+    parsers:
+      - container:
+          stream: all
+          format: auto
+      - ndjson:
+          target: ""
+          overwrite_keys: true
+          add_error_key: true
+
+output.logstash:
+  hosts: ["logstash:5044"]
+
+logging.level: info

@@ -2,12 +2,14 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ app_name }}{{ '-canary' if track == 'canary' else '' }}
-  namespace: {{ namespace }}
+  namespace: {{ k8s_namespace }}
   labels:
     app: {{ app_name }}
     track: {{ track }}
 spec:
-  replicas: {{ 1 if track == 'canary' else replicas }}
+{% if track == 'canary' %}
+  replicas: 1
+{% endif %}
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -26,6 +28,7 @@ spec:
       containers:
         - name: reviewer
           image: {{ image_repo }}:{{ image_tag }}
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
           env:
@@ -35,6 +38,10 @@ spec:
               value: "{{ llm_backend }}"
             - name: PROMPT_VERSION
               value: "{{ prompt_version }}"
+            - name: OLLAMA_URL
+              value: "{{ ollama_url }}"
+            - name: OLLAMA_MODEL
+              value: "{{ ollama_model }}"
           readinessProbe:
             httpGet:
               path: /health
