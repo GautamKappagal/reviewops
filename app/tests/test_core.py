@@ -96,6 +96,11 @@ class ReviewerTests(unittest.TestCase):
         self.assertEqual(self._rules("token = secrets.token_hex(16)"), [])
         self.assertEqual(self._rules("delay = random.random()"), [])
 
+    def test_secret_rule_ignores_variable_references(self):
+        self.assertEqual(self._rules('VAULT_TOKEN="$(cat /keys/token)"'), [])
+        self.assertEqual(self._rules('password="$DH_TOKEN"'), [])
+        self.assertEqual(self._rules('password="hunter2-prod"'), ["hardcoded-secret"])
+
     def test_comments_are_not_flagged(self):
         self.assertEqual(self._rules("# never call eval(x) on user input"), [])
         self.assertEqual(self._rules("x = eval(user_input)  # bad"), ["dangerous-eval"])

@@ -18,5 +18,6 @@
   "c05_secret_from_env":          {"bug": false},
   "c06_yaml_safe_load":           {"bug": false},
   "c07_sha256_and_secrets":       {"bug": false},
-  "c08_literal_eval_with_comment": {"bug": false}
+  "c08_literal_eval_with_comment": {"bug": false},
+  "c09_shell_secret_from_env":    {"bug": false}
 }

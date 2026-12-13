@@ -10,7 +10,8 @@ from .diffutil import added_lines
 # (rule id, severity, pattern, advice) applied to each ADDED line.
 RULES = [
     ("hardcoded-secret", "high",
-     re.compile(r"""(?i)(password|passwd|secret|api[_-]?key|token)\s*=\s*['"][^'"]{4,}['"]"""),
+     # (?![$]) skips shell/template references such as "$DB_PASS" or "$(cat ...)": they are not literals
+     re.compile(r"""(?i)(password|passwd|secret|api[_-]?key|token)\s*=\s*['"](?![$])[^'"]{4,}['"]"""),
      "Possible hard-coded credential. Load it from Vault or an environment variable instead."),
     ("dangerous-eval", "high",
      re.compile(r"\b(eval|exec)\s*\("),
