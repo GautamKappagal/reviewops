@@ -24,6 +24,9 @@ services:
       - jenkins_home:/var/jenkins_home
       - /var/run/docker.sock:/var/run/docker.sock
       - ./:/workspace/reviewops:ro
+    # 'kind' is Docker Desktop Kubernetes' network: Jenkins reaches the API server as
+    # desktop-control-plane:6443 (a name on the cluster's TLS certificate). Enable K8s in Docker Desktop first.
+    networks: [default, kind]
 
   # Vault with file storage, so secrets survive restarts. vault-init (below) initialises it once,
   # unseals it on every start and (re)creates the read-only token Jenkins uses.
@@ -61,6 +64,10 @@ services:
     profiles: ["llm"]
     ports: ["11434:11434"]
     volumes: [ollama_data:/root/.ollama]
+
+networks:
+  kind:
+    external: true
 
 volumes:
   jenkins_home:

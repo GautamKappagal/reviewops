@@ -1,11 +1,11 @@
-// ReviewOps pipeline (baseline). Stages marked TODO are filled in during weeks 2-3.
+// ReviewOps pipeline: test -> eval gate -> self code review -> build -> scan -> push -> canary -> canary eval -> promote.
 pipeline {
   agent any
   options { timestamps(); disableConcurrentBuilds() }
   triggers { githubPush() }   // GitHub webhook -> "GitHub hook trigger for GITScm polling"
   parameters {
-    booleanParam(name: 'DEPLOY', defaultValue: false,
-                 description: 'Deploy to Kubernetes (enable once the cluster is reachable from Jenkins)')
+    booleanParam(name: 'DEPLOY', defaultValue: true,
+                 description: 'Deploy to Kubernetes (canary -> eval -> promote). Untick to stop after the image push.')
   }
   environment {
     DOCKERHUB_USER = 'aishdocked'
@@ -78,22 +78,54 @@ pipeline {
       }
     }
 
-    stage('Deploy canary') {
+    // Deploy stages: KUBECONFIG comes from the Jenkins file credential 'kubeconfig'
+    // (API server desktop-control-plane:6443, reached over Docker Desktop's 'kind' network).
+    // Ansible runs from ansible/ so ansible.cfg (inventory, roles path) is picked up.
+    stage('Cluster setup') {   // Ansible role k8s_cluster: metrics-server for the HPA (idempotent)
       when { expression { params.DEPLOY } }
       steps {
-        sh "ansible-playbook ansible/deploy.yml -e deploy_mode=canary -e image_repo=${IMAGE_REPO} -e image_tag=${IMAGE_TAG}"
+        withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+          dir('ansible') { sh 'ansible-playbook -i inventory/hosts.ini site.yml --tags k8s_cluster' }
+        }
       }
     }
 
-    stage('Canary eval') {   // TODO (week 3): reach the canary service (port-forward/NodePort) and run:
-      when { expression { params.DEPLOY } }   //   python3 benchmark/run_benchmark.py --url <canary-url>
-      steps { echo 'TODO: run benchmark against the canary' }
-    }
-
-    stage('Promote') {
+    stage('Deploy canary') {   // one pod of the new image behind its own Service
       when { expression { params.DEPLOY } }
       steps {
-        sh "ansible-playbook ansible/deploy.yml -e deploy_mode=promote -e image_repo=${IMAGE_REPO} -e image_tag=${IMAGE_TAG}"
+        withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+          dir('ansible') {
+            sh 'ansible-playbook -i inventory/hosts.ini deploy.yml -e deploy_mode=canary -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG"'
+          }
+        }
+      }
+    }
+
+    stage('Canary eval') {   // the eval gate again, this time against the deployed canary pod
+      when { expression { params.DEPLOY } }
+      steps {
+        withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+          sh '''
+            kubectl -n reviewops port-forward svc/reviewops-canary 18000:8000 > port-forward.log 2>&1 &
+            PF=$!
+            trap 'kill $PF 2>/dev/null' EXIT
+            for i in $(seq 1 30); do curl -sf http://127.0.0.1:18000/health && break; sleep 1; done
+            echo; curl -s http://127.0.0.1:18000/version; echo
+            python3 benchmark/run_benchmark.py --url http://127.0.0.1:18000
+          '''
+        }
+      }
+    }
+
+    stage('Promote') {   // zero-downtime rolling update of the stable Deployment, then remove the canary
+      when { expression { params.DEPLOY } }
+      steps {
+        withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+          dir('ansible') {
+            sh 'ansible-playbook -i inventory/hosts.ini deploy.yml -e deploy_mode=promote -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG"'
+          }
+          sh 'kubectl -n reviewops get deploy,hpa,svc,pods -o wide'
+        }
       }
     }
   }
@@ -101,7 +133,9 @@ pipeline {
     failure {
       script {
         if (params.DEPLOY) {   // never leave a failed canary running
-          sh 'ansible-playbook ansible/deploy.yml -e deploy_mode=discard || true'
+          withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+            dir('ansible') { sh 'ansible-playbook -i inventory/hosts.ini deploy.yml -e deploy_mode=discard || true' }
+          }
         }
       }
     }

@@ -1,0 +1,5 @@
+---
+metrics_server_version: v0.7.2
+metrics_server_url: "https://github.com/kubernetes-sigs/metrics-server/releases/download/{{ metrics_server_version }}/components.yaml"
+# Docker Desktop / kind kubelets use self-signed serving certificates.
+metrics_server_insecure_tls: true

@@ -1,5 +1,38 @@
 ---
-# TODO: implement the 'k8s_cluster' role.
-- name: Placeholder for the k8s_cluster role
+# Cluster add-ons the app needs. The cluster itself is Docker Desktop's built-in Kubernetes.
+- name: Check the cluster is reachable
+  kubernetes.core.k8s_cluster_info:
+  register: cluster_info
+
+- name: Show the Kubernetes version
   ansible.builtin.debug:
-    msg: "Role 'k8s_cluster' is not implemented yet."
+    msg: "Connected to Kubernetes {{ cluster_info.version.server.kubernetes.gitVersion }}"
+
+- name: Download the metrics-server manifest (the HPA needs CPU metrics)
+  ansible.builtin.get_url:
+    url: "{{ metrics_server_url }}"
+    dest: "/tmp/metrics-server-{{ metrics_server_version }}.yaml"
+    mode: "0644"
+
+- name: Accept the kubelets' self-signed certificates (edit the manifest before applying, so re-runs change nothing)
+  ansible.builtin.lineinfile:
+    path: "/tmp/metrics-server-{{ metrics_server_version }}.yaml"
+    insertafter: '^\s+- --metric-resolution='
+    line: "        - --kubelet-insecure-tls"
+  when: metrics_server_insecure_tls | bool
+
+- name: Install metrics-server
+  kubernetes.core.k8s:
+    state: present
+    src: "/tmp/metrics-server-{{ metrics_server_version }}.yaml"
+
+- name: Wait for metrics-server to be ready
+  kubernetes.core.k8s_info:
+    kind: Deployment
+    namespace: kube-system
+    name: metrics-server
+    wait: true
+    wait_condition:
+      type: Available
+      status: "True"
+    wait_timeout: 180
