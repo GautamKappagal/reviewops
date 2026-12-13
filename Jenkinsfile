@@ -8,7 +8,7 @@ pipeline {
                  description: 'Deploy to Kubernetes (enable once the cluster is reachable from Jenkins)')
   }
   environment {
-    DOCKERHUB_USER = 'your-dockerhub-username'          // TODO: set your Docker Hub user
+    DOCKERHUB_USER = 'aishdocked'
     IMAGE_REPO     = "${DOCKERHUB_USER}/reviewops"
     IMAGE_TAG      = "${env.BUILD_NUMBER}"
     VAULT_ADDR     = 'http://vault:8200'                // Vault service on the Compose network
