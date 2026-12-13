@@ -65,8 +65,15 @@ pipeline {
                   vaultSecrets: [[path: 'secret/dockerhub', engineVersion: 2, secretValues: [
                       [envVar: 'DH_USER', vaultKey: 'username'],
                       [envVar: 'DH_PASS', vaultKey: 'password']]]]) {
-          sh 'echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin'
-          sh 'docker push "$IMAGE_REPO:$IMAGE_TAG" && docker push "$IMAGE_REPO:latest"'   // single quotes: the shell expands env vars
+          // Log in with a throwaway DOCKER_CONFIG so the credentials never persist in Jenkins
+          // (a stale stored login broke image pulls in later builds). Single quotes: the shell expands vars.
+          sh '''
+            export DOCKER_CONFIG="$(mktemp -d)"
+            trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+            echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin
+            docker push "$IMAGE_REPO:$IMAGE_TAG"
+            docker push "$IMAGE_REPO:latest"
+          '''
         }
       }
     }
