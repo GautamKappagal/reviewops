@@ -66,7 +66,7 @@ pipeline {
                       [envVar: 'DH_USER', vaultKey: 'username'],
                       [envVar: 'DH_PASS', vaultKey: 'password']]]]) {
           sh 'echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin'
-          sh "docker push ${IMAGE_REPO}:${IMAGE_TAG} && docker push ${IMAGE_REPO}:latest"
+          sh 'docker push "$IMAGE_REPO:$IMAGE_TAG" && docker push "$IMAGE_REPO:latest"'   // single quotes: the shell expands env vars
         }
       }
     }
