@@ -38,6 +38,8 @@ data:
         id: kubernetes-container-logs
         paths:
           - /var/log/containers/*.log
+        # /var/log/containers/*.log are symlinks into /var/log/pods; filestream skips symlinks by default
+        prospector.scanner.symlinks: true
         parsers:
           - container:
               stream: all
@@ -121,6 +123,9 @@ spec:
       containers:
         - name: logstash
           image: docker.elastic.co/logstash/logstash:8.15.3
+          env:
+            - name: LS_JAVA_OPTS   # default heap is 1g, above the 700Mi limit -> OOMKilled
+              value: "-Xms256m -Xmx256m"
           ports:
             - containerPort: 5044
           volumeMounts:
@@ -172,15 +177,23 @@ spec:
           env:
             - name: ELASTICSEARCH_HOSTS
               value: '["http://elasticsearch:9200"]'
+            - name: NODE_OPTIONS   # Kibana 8 ran out of heap (OOM crash loop) under a 600Mi limit
+              value: "--max-old-space-size=700"
           ports:
             - containerPort: 5601
+          readinessProbe:
+            httpGet:
+              path: /api/status
+              port: 5601
+            initialDelaySeconds: 30
+            periodSeconds: 10
           resources:
             requests:
-              memory: 300Mi
+              memory: 600Mi
               cpu: 100m
             limits:
-              memory: 600Mi
-              cpu: 500m
+              memory: 1100Mi
+              cpu: "1"
 ---
 apiVersion: v1
 kind: Service
@@ -188,6 +201,7 @@ metadata:
   name: kibana
   namespace: logging
 spec:
+  type: LoadBalancer   # Docker Desktop publishes this on http://localhost:5601
   selector:
     app: kibana
   ports:

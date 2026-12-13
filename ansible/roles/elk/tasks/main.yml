@@ -3,3 +3,66 @@
   kubernetes.core.k8s:
     state: present
     src: "{{ playbook_dir }}/../elk/k8s/elk-stack.yaml"
+
+# Kibana dashboard as code: elk/kibana/reviewops-dashboard.ndjson (data view, visualizations,
+# saved search, dashboard) is imported by a one-shot Job once Kibana is available.
+- name: Ship the exported dashboard as a ConfigMap
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: kibana-dashboard
+        namespace: logging
+      data:
+        reviewops-dashboard.ndjson: "{{ lookup('ansible.builtin.file', playbook_dir + '/../elk/kibana/reviewops-dashboard.ndjson') }}"
+
+- name: Remove the previous import Job
+  kubernetes.core.k8s:
+    state: absent
+    api_version: batch/v1
+    kind: Job
+    name: kibana-dashboard-import
+    namespace: logging
+    delete_options:
+      propagationPolicy: Foreground
+    wait: true
+
+- name: Import the dashboard into Kibana
+  kubernetes.core.k8s:
+    state: present
+    wait: true
+    wait_condition:
+      type: Complete
+      status: "True"
+    wait_timeout: 900
+    definition:
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: kibana-dashboard-import
+        namespace: logging
+      spec:
+        backoffLimit: 3
+        activeDeadlineSeconds: 900
+        template:
+          spec:
+            restartPolicy: OnFailure
+            containers:
+              - name: import
+                image: curlimages/curl:8.11.1
+                command: ["sh", "-c"]
+                args:
+                  - >-
+                    until curl -sf http://kibana:5601/api/status | grep -q '"level":"available"';
+                    do echo waiting for Kibana; sleep 5; done;
+                    curl -sf -X POST 'http://kibana:5601/api/saved_objects/_import?overwrite=true'
+                    -H 'kbn-xsrf: true' --form file=@/dashboards/reviewops-dashboard.ndjson
+                volumeMounts:
+                  - name: dashboards
+                    mountPath: /dashboards
+            volumes:
+              - name: dashboards
+                configMap:
+                  name: kibana-dashboard
