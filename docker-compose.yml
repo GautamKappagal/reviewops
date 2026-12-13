@@ -25,13 +25,36 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./:/workspace/reviewops:ro
 
+  # Vault with file storage, so secrets survive restarts. vault-init (below) initialises it once,
+  # unseals it on every start and (re)creates the read-only token Jenkins uses.
+  # Store Docker Hub credentials:  docker compose exec vault sh /scripts/set-dockerhub.sh
   vault:
     image: hashicorp/vault:1.17
-    command: server -dev -dev-listen-address=0.0.0.0:8200
+    command: server
     cap_add: [IPC_LOCK]
     environment:
-      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_DEV_TOKEN:-dev-root-token}
+      VAULT_ADDR: http://127.0.0.1:8200
+      VAULT_LOCAL_CONFIG: >-
+        {"storage": {"file": {"path": "/vault/file"}},
+         "listener": [{"tcp": {"address": "0.0.0.0:8200", "tls_disable": true}}],
+         "ui": true, "disable_mlock": true}
     ports: ["8200:8200"]
+    volumes:
+      - vault_data:/vault/file
+      - vault_keys:/keys:ro
+      - ./vault:/scripts:ro
+
+  vault-init:
+    image: hashicorp/vault:1.17
+    depends_on: [vault]
+    restart: on-failure
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_JENKINS_TOKEN: ${VAULT_JENKINS_TOKEN:?set VAULT_JENKINS_TOKEN in .env (see .env.example)}
+    entrypoint: ["sh", "/scripts/bootstrap.sh"]
+    volumes:
+      - vault_keys:/keys
+      - ./vault:/scripts:ro
 
   ollama:
     image: ollama/ollama:latest
@@ -42,3 +65,5 @@ services:
 volumes:
   jenkins_home:
   ollama_data:
+  vault_data:
+  vault_keys:
