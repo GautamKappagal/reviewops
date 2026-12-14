@@ -11,6 +11,7 @@ from .config import Settings
 
 VERDICT_COLOUR = {"pass": "#1b7f3b", "warn": "#b85c00", "block": "#b3261e"}
 SEVERITY_COLOUR = {"critical": "#7f1d1d", "high": "#b3261e", "medium": "#b85c00", "low": "#4b5563"}
+PROVIDER_LABEL = {"openrouter": "OpenRouter", "groq": "Groq", "ollama": "Ollama"}
 PIPELINE = ["GitHub", "Jenkins", "Vault", "Docker Hub", "Ansible", "Kubernetes", "ELK"]
 
 
@@ -39,11 +40,12 @@ def _engine_chip(review: dict) -> str:
 
 
 def _describe_engine(engine: str) -> tuple:
-    """('Groq', 'openai/gpt-oss-120b') from 'groq:openai/gpt-oss-120b'; rules-only gives ('Rule engine', '')."""
+    """('OpenRouter LLM + rule engine', 'openai/gpt-oss-120b') from 'openrouter:openai/gpt-oss-120b'."""
     if not engine or engine == "fake-llm":
         return "Rule engine only", "no LLM configured"
     provider, _, model = engine.partition(":")
-    return provider.capitalize() + " LLM + rule engine", model
+    label = PROVIDER_LABEL.get(provider, provider.capitalize())
+    return label + " LLM + rule engine", model
 
 
 def _findings(comments: list) -> str:

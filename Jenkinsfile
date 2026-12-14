@@ -12,6 +12,7 @@ pipeline {
     IMAGE_REPO     = "${DOCKERHUB_USER}/reviewops"
     IMAGE_TAG      = "${env.BUILD_NUMBER}"
     VAULT_ADDR     = 'http://vault:8200'                // Vault service on the Compose network
+    LLM_VAULT_PATH = 'secret/openrouter'                // API key of the deployed LLM backend
   }
   stages {
     stage('Checkout')   { steps { checkout scm } }
@@ -90,15 +91,15 @@ pipeline {
       }
     }
 
-    // The deploy stages also read the Groq API key from Vault (secret/groq). Ansible turns it into the
-    // Kubernetes Secret reviewops-llm; Jenkins masks the value in the console log.
+    // The deploy stages also read the LLM API key from Vault (LLM_VAULT_PATH, i.e. secret/openrouter). Ansible
+    // turns it into the Kubernetes Secret reviewops-llm; Jenkins masks the value in the console log.
     stage('Deploy canary') {   // one pod of the new image behind its own Service
       when { expression { params.DEPLOY } }
       steps {
         withVault(configuration: [vaultUrl: env.VAULT_ADDR, vaultCredentialId: 'vault-jenkins-token',
                                   engineVersion: 2],
-                  vaultSecrets: [[path: 'secret/groq', engineVersion: 2, secretValues: [
-                      [envVar: 'GROQ_API_KEY', vaultKey: 'api_key']]]]) {
+                  vaultSecrets: [[path: env.LLM_VAULT_PATH, engineVersion: 2, secretValues: [
+                      [envVar: 'LLM_API_KEY', vaultKey: 'api_key']]]]) {
           withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
             dir('ansible') {
               sh 'ansible-playbook -i inventory/hosts.ini deploy.yml -e deploy_mode=canary -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG"'
@@ -131,8 +132,8 @@ pipeline {
       steps {
         withVault(configuration: [vaultUrl: env.VAULT_ADDR, vaultCredentialId: 'vault-jenkins-token',
                                   engineVersion: 2],
-                  vaultSecrets: [[path: 'secret/groq', engineVersion: 2, secretValues: [
-                      [envVar: 'GROQ_API_KEY', vaultKey: 'api_key']]]]) {
+                  vaultSecrets: [[path: env.LLM_VAULT_PATH, engineVersion: 2, secretValues: [
+                      [envVar: 'LLM_API_KEY', vaultKey: 'api_key']]]]) {
           withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
             dir('ansible') {
               sh 'ansible-playbook -i inventory/hosts.ini deploy.yml -e deploy_mode=promote -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG"'

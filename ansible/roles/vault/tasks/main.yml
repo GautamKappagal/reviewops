@@ -129,7 +129,7 @@
       accessor: "{{ vault_jenkins_accessors[0] }}"
       paths:
         - "{{ vault_kv_mount }}/data/{{ vault_dockerhub_path }}"
-        - "{{ vault_kv_mount }}/data/{{ vault_groq_path }}"
+        - "{{ vault_kv_mount }}/data/{{ vault_llm_path }}"
         - "{{ vault_kv_mount }}/data/some-other-secret"
         - "sys/policies/acl/{{ vault_policy_name }}"
   register: vault_caps
@@ -139,11 +139,11 @@
   ansible.builtin.assert:
     that:
       - vault_caps.json.data[vault_kv_mount ~ '/data/' ~ vault_dockerhub_path] == ['read']
-      - vault_caps.json.data[vault_kv_mount ~ '/data/' ~ vault_groq_path] == ['read']
+      - vault_caps.json.data[vault_kv_mount ~ '/data/' ~ vault_llm_path] == ['read']
       - vault_caps.json.data[vault_kv_mount ~ '/data/some-other-secret'] == ['deny']
       - vault_caps.json.data['sys/policies/acl/' ~ vault_policy_name] == ['deny']
     fail_msg: "Jenkins' token has the wrong permissions: {{ vault_caps.json.data }}"
-    success_msg: "Jenkins' token: read on {{ vault_dockerhub_path }} and {{ vault_groq_path }}, deny elsewhere"
+    success_msg: "Jenkins' token: read on {{ vault_dockerhub_path }} and {{ vault_llm_path }}, deny elsewhere"
 
 - name: Check the Docker Hub secret is stored (metadata only, never the values)
   ansible.builtin.uri:
@@ -162,18 +162,18 @@
          if vault_dockerhub_meta.status == 200 else
          'MISSING: store it with `docker compose exec vault sh /scripts/set-dockerhub.sh` (the Push stage needs it)' }}
 
-- name: Check the Groq API key is stored (metadata only, never the value)
+- name: Check the LLM API key is stored (metadata only, never the value)
   ansible.builtin.uri:
-    url: "{{ vault_addr }}/v1/{{ vault_kv_mount }}/metadata/{{ vault_groq_path }}"
+    url: "{{ vault_addr }}/v1/{{ vault_kv_mount }}/metadata/{{ vault_llm_path }}"
     headers: { X-Vault-Token: "{{ vault_root_token }}" }
     status_code: [200, 404]
-  register: vault_groq_meta
+  register: vault_llm_meta
   no_log: true
 
-- name: Report the Groq API key
+- name: Report the LLM API key
   ansible.builtin.debug:
     msg: >-
-      {{ ('secret ' ~ vault_kv_mount ~ '/' ~ vault_groq_path ~ ' present, version '
-          ~ vault_groq_meta.json.data.current_version)
-         if vault_groq_meta.status == 200 else
-         'MISSING: store it with `docker compose exec vault sh /scripts/set-groq.sh` (the deploy stages need it)' }}
+      {{ ('secret ' ~ vault_kv_mount ~ '/' ~ vault_llm_path ~ ' present, version '
+          ~ vault_llm_meta.json.data.current_version)
+         if vault_llm_meta.status == 200 else
+         'MISSING: store it with `docker compose exec vault sh /scripts/set-' ~ vault_llm_path ~ '.sh` (the deploy stages need it)' }}

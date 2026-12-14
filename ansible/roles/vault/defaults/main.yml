@@ -6,4 +6,4 @@ vault_kv_mount: secret
 vault_policy_name: jenkins-dockerhub-read
 vault_policy_file: "{{ playbook_dir }}/../vault/jenkins-dockerhub-read.hcl"
 vault_dockerhub_path: dockerhub
-vault_groq_path: groq                    # Groq API key for the deployed LLM backend
+vault_llm_path: openrouter              # API key of the deployed LLM backend (OpenRouter)

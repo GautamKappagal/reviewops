@@ -58,12 +58,14 @@ def main() -> int:
     parser.add_argument("--min-recall", type=float, default=float(os.getenv("MIN_RECALL", "0.8")))
     parser.add_argument("--max-fp", type=float, default=float(os.getenv("MAX_FALSE_POSITIVE_RATE", "0.2")))
     parser.add_argument("--delay", default="0",
-                        help="seconds between cases, or 'auto' (13 s for an LLM backend: about 5 calls/minute, "
-                             "inside Groq's free-tier token limit; 0 for the rule engine)")
+                        help="seconds between cases, or 'auto' (0 for the rule engine, 2 s for OpenRouter, "
+                             "13 s for Groq: about 5 calls/minute, inside its free-tier token limit)")
     args = parser.parse_args()
 
     backend = backend_name(args.url)
-    delay = (0.0 if backend == "fake-llm" else 13.0) if args.delay == "auto" else float(args.delay)
+    # auto: no pause for the rule engine, 13 s for Groq's free tier (8k tokens/min), 2 s for paid APIs
+    auto = 0.0 if backend == "fake-llm" else 13.0 if backend.startswith("groq") else 2.0
+    delay = auto if args.delay == "auto" else float(args.delay)
     print(f"backend={backend}  delay between cases={delay:.0f}s")
 
     cases = Path(args.cases)

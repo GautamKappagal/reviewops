@@ -2,7 +2,8 @@
 
   fake    deterministic rule engine (FakeLLM): CI, tests, and the fallback for the others
   ollama  local LLM through Ollama
-  groq    hosted LLM through Groq's OpenAI-compatible API (the deployed backend)
+  openrouter  hosted LLM through OpenRouter's OpenAI-compatible API (the deployed backend)
+  groq        hosted LLM through Groq's OpenAI-compatible API (free tier; the previous deployed backend)
 
 A backend that cannot answer raises LLMUnavailable; reviewer.run_review then falls back to the rules.
 """
@@ -127,18 +128,23 @@ class OllamaLLM:
             return json.loads(resp.read().decode())["response"]
 
 
-class GroqLLM:
-    """Hosted LLM backend using Groq's OpenAI-compatible API.
+class OpenAICompatibleLLM:
+    """Hosted LLM behind an OpenAI-compatible /chat/completions API (OpenRouter, Groq).
 
-    The free tier is small (for openai/gpt-oss-120b: 100 requests/day, 8,000 tokens/minute), so:
+    Hosted APIs have quotas and outages, so:
       - a per-process budget (max_calls_per_min) stops bursts such as a load test from using up the quota;
-      - HTTP 429 with a short wait is retried; a long wait (daily limit) opens a circuit breaker so
-        later requests go straight to the rule engine instead of hitting Groq again;
+      - HTTP 429 with a short wait is retried; a long wait (daily limit) or HTTP 402 (credits used up)
+        opens a circuit breaker so later requests go straight to the rule engine;
       - every failure is raised as LLMUnavailable, so the review falls back to the rules.
+    Subclasses set the provider name, URL and key variable.
     """
 
-    URL = "https://api.groq.com/openai/v1/chat/completions"
-    MAX_CIRCUIT_SECONDS = 900   # re-probe Groq at least every 15 minutes
+    PROVIDER = "LLM provider"     # for messages, e.g. "OpenRouter rate limit"
+    PREFIX = "llm"                # engine name prefix, e.g. "openrouter:openai/gpt-oss-120b"
+    KEY_ENV = "LLM_API_KEY"
+    URL = ""
+    EXTRA_HEADERS: dict = {}
+    MAX_CIRCUIT_SECONDS = 900   # re-probe the provider at least every 15 minutes
 
     def __init__(self, api_key: str, model: str, timeout: int = 60, max_calls_per_min: int = 5,
                  max_retry_wait: float = 30.0, retries: int = 2, opener=None, sleep=time.sleep,
@@ -147,7 +153,7 @@ class GroqLLM:
         self.model = model
         self.timeout = timeout
         self.url = self.URL
-        self.name = f"groq:{model}"
+        self.name = f"{self.PREFIX}:{model}"
         self.max_calls_per_min = max_calls_per_min
         self.max_retry_wait = max_retry_wait
         self.retries = retries
@@ -156,16 +162,16 @@ class GroqLLM:
         self._clock = clock
         self._lock = threading.Lock()
         self._recent_calls = []      # monotonic timestamps of calls in the last 60 s
-        self._open_until = 0.0       # circuit breaker: no Groq calls before this time
+        self._open_until = 0.0       # circuit breaker: no provider calls before this time
 
     def _take_budget(self) -> None:
         with self._lock:
             now = self._clock()
             if now < self._open_until:
-                raise LLMUnavailable(f"Groq paused for {self._open_until - now:.0f}s after a rate limit")
+                raise LLMUnavailable(f"{self.PROVIDER} paused for {self._open_until - now:.0f}s after a rate limit")
             self._recent_calls = [t for t in self._recent_calls if now - t < 60]
             if len(self._recent_calls) >= self.max_calls_per_min:
-                raise LLMUnavailable(f"local budget of {self.max_calls_per_min} Groq calls/minute reached")
+                raise LLMUnavailable(f"local budget of {self.max_calls_per_min} {self.PROVIDER} calls/minute reached")
             self._recent_calls.append(now)
 
     def _pause(self, seconds: float) -> None:
@@ -174,7 +180,7 @@ class GroqLLM:
 
     def complete(self, prompt: str, diff: str) -> str:
         if not self.api_key:
-            raise LLMUnavailable("GROQ_API_KEY is not configured")
+            raise LLMUnavailable(f"{self.KEY_ENV} is not configured")
         self._take_budget()
 
         system_prompt = """
@@ -271,7 +277,8 @@ class GroqLLM:
             headers={
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
-                "User-Agent": "ReviewOps/1.0"
+                "User-Agent": "ReviewOps/1.0",
+                **self.EXTRA_HEADERS,
             }
         )
 
@@ -287,22 +294,52 @@ class GroqLLM:
                     if wait <= self.max_retry_wait and attempt < self.retries:
                         self._sleep(wait)          # per-minute token limit: wait it out and retry
                         continue
-                    self._pause(wait)              # daily limit or repeated 429: stop calling Groq for now
-                    raise LLMUnavailable(f"Groq rate limit (retry in {wait:.0f}s)") from err
+                    self._pause(wait)              # daily limit or repeated 429: stop calling the provider for now
+                    raise LLMUnavailable(f"{self.PROVIDER} rate limit (retry in {wait:.0f}s)") from err
+                if err.code == 402:
+                    self._pause(self.MAX_CIRCUIT_SECONDS)   # no credits left: don't hammer the API
+                    raise LLMUnavailable(f"{self.PROVIDER}: out of credits (HTTP 402)") from err
                 if err.code >= 500 and attempt < self.retries:
                     self._sleep(2.0)
                     continue
-                raise LLMUnavailable(f"Groq returned HTTP {err.code}") from err
+                raise LLMUnavailable(f"{self.PROVIDER} returned HTTP {err.code}") from err
             except (urllib.error.URLError, TimeoutError, OSError) as err:
-                raise LLMUnavailable(f"Groq unreachable ({err.__class__.__name__})") from err
+                raise LLMUnavailable(f"{self.PROVIDER} unreachable ({err.__class__.__name__})") from err
             except (KeyError, IndexError, TypeError, ValueError) as err:
-                raise LLMUnavailable("unexpected response from Groq") from err
-        raise LLMUnavailable("Groq did not answer after retries")
+                raise LLMUnavailable(f"unexpected response from {self.PROVIDER}") from err
+        raise LLMUnavailable(f"{self.PROVIDER} did not answer after retries")
+
+
+class OpenRouterLLM(OpenAICompatibleLLM):
+    """OpenRouter (the deployed backend): one API key for many hosted models, pay per token.
+
+    We use openai/gpt-oss-120b, the same model evaluated on Groq, at about $0.0003 per review and
+    without Groq's 100-requests-a-day cap. HTTP 402 means the key's credit is used up.
+    """
+
+    PROVIDER = "OpenRouter"
+    PREFIX = "openrouter"
+    KEY_ENV = "OPENROUTER_API_KEY"
+    URL = "https://openrouter.ai/api/v1/chat/completions"
+    EXTRA_HEADERS = {"X-Title": "ReviewOps"}   # app name shown in OpenRouter's usage log
+
+
+class GroqLLM(OpenAICompatibleLLM):
+    """Groq's free tier (openai/gpt-oss-120b: 100 requests/day, 8,000 tokens/minute). Optional backend."""
+
+    PROVIDER = "Groq"
+    PREFIX = "groq"
+    KEY_ENV = "GROQ_API_KEY"
+    URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
 def get_llm(settings: Settings) -> LLMClient:
     if settings.llm_backend == "ollama":
         return OllamaLLM(settings.ollama_url, settings.ollama_model)
+
+    if settings.llm_backend == "openrouter":
+        return OpenRouterLLM(settings.openrouter_api_key, settings.openrouter_model,
+                             max_calls_per_min=settings.openrouter_max_calls_per_min)
 
     if settings.llm_backend == "groq":
         return GroqLLM(settings.groq_api_key, settings.groq_model,

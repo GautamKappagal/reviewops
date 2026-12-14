@@ -1,4 +1,4 @@
-"""Groq backend and rule fallback. No network: urlopen is replaced by fakes."""
+"""Hosted LLM backends (OpenRouter, Groq) and the rule fallback. No network: urlopen is replaced by fakes."""
 import io
 import json
 import unittest
@@ -6,11 +6,12 @@ import urllib.error
 from email.message import Message
 
 from reviewops.config import Settings
-from reviewops.llm import FakeLLM, GroqLLM, LLMUnavailable, get_llm, parse_duration
+from reviewops.llm import FakeLLM, GroqLLM, LLMUnavailable, OpenRouterLLM, get_llm, parse_duration
 from reviewops.reviewer import run_review
 
 SETTINGS = Settings(app_version="test", prompt_version="v1", llm_backend="groq", ollama_url="http://x",
-                    ollama_model="m", groq_api_key="k", groq_model="test-model", groq_max_calls_per_min=5,
+                    ollama_model="m", openrouter_api_key="k", openrouter_model="test-model",
+                    openrouter_max_calls_per_min=5, groq_api_key="k", groq_model="test-model", groq_max_calls_per_min=5,
                     max_history=5)
 
 SECRET_DIFF = """diff --git a/app/db.py b/app/db.py
@@ -117,7 +118,37 @@ class GroqTests(unittest.TestCase):
 
     def test_get_llm_selects_backend(self):
         self.assertIsInstance(get_llm(SETTINGS), GroqLLM)
+        self.assertIsInstance(get_llm(Settings(**{**SETTINGS.__dict__, "llm_backend": "openrouter"})), OpenRouterLLM)
         self.assertIsInstance(get_llm(Settings(**{**SETTINGS.__dict__, "llm_backend": "fake"})), FakeLLM)
+
+
+class OpenRouterTests(unittest.TestCase):
+    def test_calls_openrouter_with_model_and_key(self):
+        seen = {}
+
+        def opener(request, timeout=None):
+            seen["url"], seen["auth"] = request.full_url, request.get_header("Authorization")
+            seen["model"] = json.loads(request.data)["model"]
+            return groq_reply("ok", [])
+
+        llm = OpenRouterLLM("k", "openai/gpt-oss-120b", opener=opener, clock=FakeClock())
+        self.assertEqual(llm.name, "openrouter:openai/gpt-oss-120b")
+        self.assertIn('"summary": "ok"', llm.complete("p", "d"))
+        self.assertEqual(seen, {"url": "https://openrouter.ai/api/v1/chat/completions",
+                                "auth": "Bearer k", "model": "openai/gpt-oss-120b"})
+
+    def test_out_of_credits_opens_circuit(self):
+        opener = Opener(http_error(402), groq_reply("ok", []))
+        llm = OpenRouterLLM("k", "m", opener=opener, clock=FakeClock())
+        with self.assertRaisesRegex(LLMUnavailable, "OpenRouter: out of credits"):
+            llm.complete("p", "d")
+        with self.assertRaisesRegex(LLMUnavailable, "OpenRouter paused"):
+            llm.complete("p", "d")
+        self.assertEqual(opener.calls, 1)
+
+    def test_missing_key_names_the_variable(self):
+        with self.assertRaisesRegex(LLMUnavailable, "OPENROUTER_API_KEY"):
+            OpenRouterLLM("", "m").complete("p", "d")
 
 
 class FallbackTests(unittest.TestCase):
