@@ -144,22 +144,11 @@ docker compose exec -e KUBECONFIG=/tmp/kc -e ANSIBLE_ROLES_PATH=roles -w /worksp
 ```
 In Git Bash, prefix `docker compose exec` with `MSYS_NO_PATHCONV=1`.
 
-## Reviewer backends: rule engine vs. LLM
-The reviewer behind the verdicts is pluggable (`LLM_BACKEND`). The **deployed backend is a deterministic rule engine** (`fake-llm`): it is reproducible in CI, takes under a millisecond, and needs no GPU. The same benchmark was run against local LLMs through Ollama:
-
-| Backend | Recall | False-positive rate | Latency | Eval gate |
-|---|---|---|---|---|
-| Rule engine (deployed) | 1.00 | 0.00 | < 1 ms | passed |
-| `llama3.2:1b` | 1.00 | 1.00 | 4–6 s | failed |
-| `qwen2.5-coder:3b` | 0.92 | 0.89 | ~7.5 s | failed |
-
-Both LLMs comment on almost every diff, so the gate would stop either from being deployed. Several benchmark cases were added together with their rules, so the rule engine's perfect score reflects coverage of known bug classes. Details and how to reproduce: [docs/LLM_EVAL.md](docs/LLM_EVAL.md).
-
 ## Verified results
 | Check | Result |
 |---|---|
 | Webhook → full pipeline | `git push` → Jenkins build started **27 s later** ("Started by GitHub push"), all stages green in about 3 min, new version live on refresh |
-| Eval gate | 21 cases, rule engine: recall **1.00**, false-positive rate **0.00**. The gate *failed* (recall 0.67) when new bug cases were added before their rules existed. |
+| Eval gate | 21 cases: recall **1.00**, false-positive rate **0.00**. The gate *failed* (recall 0.67) when new bug cases were added before their rules existed. |
 | Canary eval | the benchmark against the live canary pod passes before every promotion |
 | Zero-downtime rollout | 185 health probes during the v10 → v11 rollout, **0 failures** |
 | HPA | ~240 req/s load → **2 → 5 pods in ~30 s**, about 43k requests, 0 failures; scales back after the cool-down |

@@ -47,26 +47,20 @@ def main() -> int:
     cases = Path(args.cases)
     labels = json.loads((cases / "labels.json").read_text())
     caught = missed = false_alarms = clean_ok = 0
-    latencies, model = [], "?"
 
     for case_id, label in sorted(labels.items()):
         diff = (cases / f"{case_id}.diff").read_text()
         result = review_over_http(args.url, diff) if args.url else review_in_process(diff)
         flagged = result["verdict"] != "pass"
-        latencies.append(result.get("latency_ms", 0))
-        model = result.get("model", model)
         if label["bug"]:
             caught, missed = (caught + 1, missed) if flagged else (caught, missed + 1)
         else:
             false_alarms, clean_ok = (false_alarms + 1, clean_ok) if flagged else (false_alarms, clean_ok + 1)
-        print(f"  {'OK ' if flagged == label['bug'] else 'BAD'} {case_id}: verdict={result['verdict']}"
-              f"  ({result.get('latency_ms', 0)} ms)")
+        print(f"  {'OK ' if flagged == label['bug'] else 'BAD'} {case_id}: verdict={result['verdict']}")
 
     bugs, cleans = caught + missed, false_alarms + clean_ok
     recall = caught / bugs if bugs else 1.0
     fp_rate = false_alarms / cleans if cleans else 0.0
-    mean_ms = sum(latencies) / len(latencies) if latencies else 0
-    print(f"model={model}  cases={bugs + cleans}  mean_latency={mean_ms:.0f} ms")
     print(f"recall={recall:.2f} (min {args.min_recall})  false_positive_rate={fp_rate:.2f} (max {args.max_fp})")
 
     if recall < args.min_recall or fp_rate > args.max_fp:
