@@ -141,6 +141,20 @@ class StoreAndUiTests(unittest.TestCase):
         page = render_index(SETTINGS, [])
         self.assertIn(f"Served by pod <code>{socket.gethostname()}</code>", page)
 
+    def test_ui_names_the_ai_engine(self):
+        page = render_index(SETTINGS, [], engine="groq:openai/gpt-oss-120b")
+        self.assertIn("Groq LLM + rule engine", page)
+        self.assertIn("openai/gpt-oss-120b", page)
+        self.assertIn("Rule engine only", render_index(SETTINGS, [], engine="fake-llm"))
+
+    def test_ui_lists_findings_and_marks_fallback(self):
+        result = run_review({"diff": SECRET_DIFF, "repo": "demo/app"}, FakeLLM(), SETTINGS)
+        result.update(llm_status="fallback", llm_error="Groq rate limit")
+        page = render_index(SETTINGS, [result])
+        self.assertIn("hardcoded-secret", page)
+        self.assertIn("rules fallback", page)
+        self.assertIn("LLM unavailable: Groq rate limit", page)
+
 
 if __name__ == "__main__":
     unittest.main()
