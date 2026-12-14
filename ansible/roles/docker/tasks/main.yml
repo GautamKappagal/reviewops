@@ -1,5 +1,48 @@
 ---
-# TODO: implement the 'docker' role.
-- name: Placeholder for the docker role
-  ansible.builtin.debug:
-    msg: "Role 'docker' is not implemented yet."
+# Checks the container runtime the platform runs on: Docker Engine, plus the networks, volumes
+# and containers that docker-compose.yml and Docker Desktop's Kubernetes create.
+# Talks to Docker through the mounted socket, so it runs from the Jenkins container.
+- name: Query the Docker Engine
+  community.docker.docker_host_info:
+    networks: true
+    volumes: true
+  register: docker_host
+
+- name: Check the Docker Engine version
+  ansible.builtin.assert:
+    that: docker_host.host_info.ServerVersion is version(docker_min_version, '>=')
+    fail_msg: "Docker {{ docker_host.host_info.ServerVersion }} is older than {{ docker_min_version }}"
+    success_msg: "Docker {{ docker_host.host_info.ServerVersion }} ({{ docker_host.host_info.OperatingSystem }})"
+
+- name: Check the required networks exist
+  ansible.builtin.assert:
+    that: item in (docker_host.networks | map(attribute='Name') | list)
+    fail_msg: >-
+      Network {{ item }} is missing. {{ compose_project }}_default comes from `docker compose up`;
+      kind appears when Kubernetes is enabled in Docker Desktop.
+    quiet: true
+  loop: "{{ docker_required_networks }}"
+
+- name: Check the required volumes exist
+  ansible.builtin.assert:
+    that: item in (docker_host.volumes | map(attribute='Name') | list)
+    fail_msg: "Volume {{ item }} is missing: run `docker compose up -d`"
+    quiet: true
+  loop: "{{ docker_required_volumes }}"
+
+- name: Inspect the platform containers
+  community.docker.docker_container_info:
+    name: "{{ item }}"
+  loop: "{{ docker_required_containers }}"
+  register: docker_containers
+
+- name: Check the platform containers are running
+  ansible.builtin.assert:
+    that:
+      - item.exists
+      - item.container.State.Running
+    fail_msg: "Container {{ item.item }} is not running: run `docker compose up -d`"
+    success_msg: "{{ item.item }} running since {{ item.container.State.StartedAt }}"
+  loop: "{{ docker_containers.results }}"
+  loop_control:
+    label: "{{ item.item }}"

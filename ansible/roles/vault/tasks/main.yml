@@ -1,5 +1,161 @@
 ---
-# TODO: implement the 'vault' role.
-- name: Placeholder for the vault role
+# Keeps Vault in the state the pipeline needs, through its HTTP API:
+#   unsealed -> KV v2 at secret/ -> read-only policy matches vault/jenkins-dockerhub-read.hcl
+#   -> Jenkins' token exists and can read the Docker Hub secret and nothing else -> secret present.
+# Same end state as vault/bootstrap.sh, but declarative and re-runnable; it reports drift as "changed".
+# Root-token tasks use no_log, so the token never reaches the output.
+- name: Get Vault's status
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/health"
+    status_code: [200, 429, 501, 503]
+  register: vault_health
+
+- name: Stop if Vault was never initialised
+  ansible.builtin.assert:
+    that: vault_health.status != 501
+    fail_msg: "Vault is not initialised: run `docker compose up -d vault-init` once"
+    quiet: true
+
+- name: Read the unseal key and root token kept by vault-init
+  community.docker.docker_container_exec:
+    container: "{{ vault_container }}"
+    command: "cat {{ vault_init_file }}"
+  register: vault_init_raw
+  changed_when: false
+  no_log: true
+
+- name: Parse them
+  ansible.builtin.set_fact:
+    vault_unseal_key: "{{ (vault_init_raw.stdout | from_json).unseal_keys_b64[0] }}"
+    vault_root_token: "{{ (vault_init_raw.stdout | from_json).root_token }}"
+  no_log: true
+
+- name: Unseal Vault
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/unseal"
+    method: PUT
+    body_format: json
+    body: { key: "{{ vault_unseal_key }}" }
+  when: vault_health.status == 503
+  changed_when: true
+  no_log: true
+
+- name: List the secrets engines
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/mounts"
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+  register: vault_mounts
+  no_log: true
+
+- name: Enable KV v2 at {{ vault_kv_mount }}/
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/mounts/{{ vault_kv_mount }}"
+    method: POST
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+    body_format: json
+    body: { type: kv, options: { version: "2" } }
+    status_code: [200, 204]
+  when: (vault_kv_mount ~ '/') not in vault_mounts.json.data
+  changed_when: true
+  no_log: true
+
+- name: Check {{ vault_kv_mount }}/ is KV version 2
+  ansible.builtin.assert:
+    that: >-
+      (vault_kv_mount ~ '/') not in vault_mounts.json.data
+      or (vault_mounts.json.data[vault_kv_mount ~ '/'].options.version | default('1')) == '2'
+    fail_msg: "{{ vault_kv_mount }}/ exists but is not KV v2"
+    quiet: true
+
+- name: Read the current {{ vault_policy_name }} policy
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/policies/acl/{{ vault_policy_name }}"
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+    status_code: [200, 404]
+  register: vault_policy_current
+  no_log: true
+
+- name: Write the policy from vault/{{ vault_policy_file | basename }} if it differs
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/policies/acl/{{ vault_policy_name }}"
+    method: PUT
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+    body_format: json
+    body: { policy: "{{ lookup('file', vault_policy_file) }}" }
+    status_code: [200, 204]
+  when: >-
+    vault_policy_current.status == 404
+    or (vault_policy_current.json.data.policy | trim) != (lookup('file', vault_policy_file) | trim)
+  changed_when: true
+  no_log: true
+
+- name: List token accessors
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/auth/token/accessors?list=true"
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+  register: vault_accessors
+  no_log: true
+
+- name: Look up each token's policies (by accessor, no token ids involved)
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/auth/token/lookup-accessor"
+    method: POST
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+    body_format: json
+    body: { accessor: "{{ item }}" }
+  loop: "{{ vault_accessors.json.data['keys'] }}"
+  register: vault_token_lookups
+  no_log: true
+
+- name: Find Jenkins' token (the one with the {{ vault_policy_name }} policy)
+  ansible.builtin.set_fact:
+    vault_jenkins_accessors: >-
+      {{ vault_token_lookups.results | map(attribute='json') | map(attribute='data')
+         | selectattr('policies', 'contains', vault_policy_name) | map(attribute='accessor') | list }}
+
+- name: Check Jenkins' token exists
+  ansible.builtin.assert:
+    that: vault_jenkins_accessors | length > 0
+    fail_msg: "No token has the {{ vault_policy_name }} policy: run `docker compose up -d vault-init`"
+    quiet: true
+
+- name: Check what Jenkins' token may do
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/capabilities-accessor"
+    method: POST
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+    body_format: json
+    body:
+      accessor: "{{ vault_jenkins_accessors[0] }}"
+      paths:
+        - "{{ vault_kv_mount }}/data/{{ vault_dockerhub_path }}"
+        - "{{ vault_kv_mount }}/data/some-other-secret"
+        - "sys/policies/acl/{{ vault_policy_name }}"
+  register: vault_caps
+  no_log: true
+
+- name: Check the token can read the Docker Hub secret and nothing else (least privilege)
+  ansible.builtin.assert:
+    that:
+      - vault_caps.json.data[vault_kv_mount ~ '/data/' ~ vault_dockerhub_path] == ['read']
+      - vault_caps.json.data[vault_kv_mount ~ '/data/some-other-secret'] == ['deny']
+      - vault_caps.json.data['sys/policies/acl/' ~ vault_policy_name] == ['deny']
+    fail_msg: "Jenkins' token has the wrong permissions: {{ vault_caps.json.data }}"
+    success_msg: "Jenkins' token: read on {{ vault_kv_mount }}/data/{{ vault_dockerhub_path }}, deny elsewhere"
+
+- name: Check the Docker Hub secret is stored (metadata only, never the values)
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/{{ vault_kv_mount }}/metadata/{{ vault_dockerhub_path }}"
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+    status_code: [200, 404]
+  register: vault_dockerhub_meta
+  no_log: true
+
+- name: Report the Docker Hub secret
   ansible.builtin.debug:
-    msg: "Role 'vault' is not implemented yet."
+    msg: >-
+      {{ ('secret ' ~ vault_kv_mount ~ '/' ~ vault_dockerhub_path ~ ' present, version '
+          ~ vault_dockerhub_meta.json.data.current_version ~ ', updated '
+          ~ vault_dockerhub_meta.json.data.updated_time)
+         if vault_dockerhub_meta.status == 200 else
+         'MISSING: store it with `docker compose exec vault sh /scripts/set-dockerhub.sh` (the Push stage needs it)' }}

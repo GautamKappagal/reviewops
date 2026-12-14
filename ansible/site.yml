@@ -1,6 +1,10 @@
 ---
-# One-time platform bootstrap. Fill in each role as the project progresses.
-- name: Bootstrap the ReviewOps platform
+# Platform roles. Run from the Jenkins container (it has Ansible, the Docker socket and the kubeconfig):
+#   ansible-playbook -i inventory/hosts.ini site.yml                    docker, k8s_cluster, jenkins, vault
+#   ansible-playbook -i inventory/hosts.ini site.yml --tags vault       one role
+#   ansible-playbook -i inventory/hosts.ini site.yml --tags elk         ELK stack + Kibana dashboard (opt-in)
+# The pipeline runs --tags k8s_cluster on every build; the app itself is deployed by deploy.yml.
+- name: Set up and check the ReviewOps platform
   hosts: local
   gather_facts: false
   roles:

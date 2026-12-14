@@ -17,3 +17,5 @@ node_port: 30080
 deploy_mode: stable        # stable | canary | promote | discard
 ollama_url: "http://ollama:11434"
 ollama_model: "llama3.2:1b"
+# Docker Compose project that runs Jenkins and Vault (folder name of docker-compose.yml)
+compose_project: reviewops

@@ -1,0 +1,16 @@
+---
+# The role reads Jenkins' home directory, so it runs inside the Jenkins container.
+jenkins_home: /var/jenkins_home
+jenkins_url: http://localhost:8080
+jenkins_plugins_file: "{{ playbook_dir }}/../jenkins/plugins.txt"
+# Credential ids the Jenkinsfile uses (only the ids are read, never the secrets).
+jenkins_required_credentials:
+  - vault-jenkins-token
+  - kubeconfig
+# Tools the pipeline stages call.
+jenkins_required_tools:
+  - git
+  - docker
+  - kubectl
+  - ansible-playbook
+  - python3

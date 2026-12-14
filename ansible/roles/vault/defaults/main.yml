@@ -1,0 +1,8 @@
+---
+vault_addr: http://vault:8200
+vault_container: "{{ compose_project }}-vault-1"
+vault_init_file: /keys/init.json        # written by vault/bootstrap.sh on first start
+vault_kv_mount: secret
+vault_policy_name: jenkins-dockerhub-read
+vault_policy_file: "{{ playbook_dir }}/../vault/jenkins-dockerhub-read.hcl"
+vault_dockerhub_path: dockerhub
