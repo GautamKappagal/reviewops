@@ -83,47 +83,80 @@ reviewops/
 └── scripts/load_test.py        HPA load generator
 ```
 
-## Running it (Windows + Docker Desktop)
-Prerequisites: Docker Desktop with **Kubernetes enabled**, Git, Python 3.11+ (for local tests), ngrok (for the webhook).
+## How to run (with Groq)
+The deployed reviewer is **Groq `openai/gpt-oss-120b` + the rule engine**. `fake` (rules only) and `ollama` remain as settings for offline tests and experiments.
 
+### Prerequisites
+- Windows 11 (or Linux/macOS) with **Docker Desktop**, and **Kubernetes enabled** in its settings (context `docker-desktop`)
+- Git, Python 3.11+ (only for local tests), ngrok (for the GitHub webhook)
+- Accounts: Docker Hub (an access token with Read & Write) and **Groq** (a free API key from https://console.groq.com/keys)
+
+### 1. Configure
 ```powershell
-# 1. Local checks (optional)
-./dev.ps1 venv; ./dev.ps1 test; ./dev.ps1 bench          # tests + "EVAL GATE: PASSED"
+git clone https://github.com/GautamKappagal/reviewops.git; cd reviewops
+copy .env.example .env
+```
+Edit `.env`:
+- `DOCKERHUB_USER`
+- `JENKINS_PORT` (e.g. `8090` if 8080 is taken)
+- `VAULT_JENKINS_TOKEN` (any random string)
+- `LLM_BACKEND=groq` and `GROQ_API_KEY=<your key>` (used only by the local dev service on :8000; `.env` is gitignored)
 
-# 2. Platform: Jenkins, Vault (+ auto-unseal), reviewer
-copy .env.example .env      # set DOCKERHUB_USER, JENKINS_PORT (e.g. 8090), VAULT_JENKINS_TOKEN (random string)
+### 2. Start the platform (Jenkins, Vault with auto-unseal, dev reviewer)
+```powershell
 docker compose up -d --build
-
-# 3. Docker Hub access token (Read & Write) and the Groq API key into Vault: hidden prompts, nothing in shell history
-docker compose exec vault sh /scripts/set-dockerhub.sh
-docker compose exec vault sh /scripts/set-groq.sh        # key from https://console.groq.com/keys
-
-# 4. ELK + Kibana dashboard on the cluster (from the Jenkins container, which has Ansible)
-#    see "Running Ansible by hand" below:  ansible-playbook site.yml --tags elk
-
-# 5. Webhook tunnel (keep it running), then add <url>/github-webhook/ as a GitHub push webhook
-ngrok http 8090
+docker compose logs vault-init          # expect "vault-init: ready"
 ```
 
-One-time Jenkins setup:
+### 3. Store the secrets in Vault (hidden prompts, nothing in shell history)
+```powershell
+docker compose exec vault sh /scripts/set-dockerhub.sh   # Docker Hub username + access token
+docker compose exec vault sh /scripts/set-groq.sh        # Groq API key
+docker compose restart vault-init; docker compose logs vault-init   # expect "secret/groq present"
+```
+Store the Groq key **before** the first deploy: the deploy stages read it from Vault and fail if it's missing.
+
+### 4. One-time Jenkins setup (http://localhost:8090)
 - **Credentials:**
   - `vault-jenkins-token`: type *Vault Token Credential*, value = `VAULT_JENKINS_TOKEN`
   - `kubeconfig`: type *Secret file*, the `docker-desktop` kubeconfig with `server: https://desktop-control-plane:6443`
-- **Job `reviewops`:** *Pipeline from SCM*, branch `*/main`, script path `Jenkinsfile`.
+- **Job `reviewops`:** *Pipeline from SCM*, this repo, branch `*/main`, script path `Jenkinsfile`, trigger "GitHub hook trigger for GITScm polling".
+
+### 5. Webhook
+Run `ngrok http 8090` (keep it running), then add `<ngrok-url>/github-webhook/` as a push webhook in the GitHub repo settings.
+
+### 6. Deploy
+Merge a pull request into `main` (or click **Build Now**). The pipeline tests, builds, scans and pushes the image. It then sets up the cluster (metrics-server), deploys a canary with the Groq key from Vault (Kubernetes Secret `reviewops-llm`), evaluates the live canary and promotes it. That takes about 6–7 minutes, mostly the Groq evaluation paced for the free tier. The first run also needs ELK: `ansible-playbook site.yml --tags elk` (see [Running Ansible by hand](#running-ansible-by-hand)).
+
+### 7. Check that it works
+```powershell
+curl.exe -s localhost:30080/version
+# {"app_version":"<build>","prompt_version":"v1","model":"groq:openai/gpt-oss-120b"}
+```
+Open http://localhost:30080. The status page shows the **AI engine** (Groq LLM + rule engine), verdict and engine statistics, recent reviews with expandable findings, and a **Try a review** box. Click **Path traversal (AI finds it)**, then **Review**: the verdict is `block`, with a `path-traversal` finding from source `llm` (no rule exists for it).
+
+From a shell:
+```powershell
+$diff = "diff --git a/app/files.py b/app/files.py`n--- a/app/files.py`n+++ b/app/files.py`n@@ -1,2 +1,4 @@`n import os`n+name = request.args['name']`n+data = open(os.path.join('/srv/uploads', name)).read()`n"
+Invoke-RestMethod localhost:30080/review -Method Post -ContentType application/json -Body (@{repo='demo/app'; pr_number=7; diff=$diff} | ConvertTo-Json) |
+  Select-Object verdict, model, llm_status, latency_ms
+```
+Expected: `block`, `groq:openai/gpt-oss-120b`, `ok`, about 1000 ms. If the free-tier quota is used up, `llm_status` is `fallback` and the rules answer.
+
+### Local development
+```powershell
+./dev.ps1 venv; ./dev.ps1 test      # unit + API tests (offline, rules backend)
+./dev.ps1 bench                     # eval gate on the rule engine: "EVAL GATE: PASSED"
+./dev.ps1 bench-llm                 # main + held-out benchmark against Groq on :8000 (uses ~29 Groq requests)
+```
 
 | What | URL |
 |---|---|
-| ReviewOps (Kubernetes, LoadBalancer) | http://localhost:30080 (status page with version and serving pod) |
+| ReviewOps (Kubernetes, LoadBalancer) | http://localhost:30080 |
 | Kibana dashboard "ReviewOps - review activity" | http://localhost:5601 |
 | Jenkins | http://localhost:8090 |
 | Vault | http://localhost:8200 |
-| ReviewOps (Compose, dev) | http://localhost:8000 |
-
-Try a review:
-```bash
-curl -s localhost:30080/review -H 'Content-Type: application/json' \
-  -d '{"repo":"demo/app","pr_number":1,"diff":"@@ -1,1 +1,2 @@\n x = 1\n+API_KEY = \"abcd1234\"\n"}'
-```
+| ReviewOps (Compose, dev copy) | http://localhost:8000 |
 
 ## Ansible roles
 | Role | Playbook | What it does |
@@ -180,9 +213,10 @@ A review never fails because of the LLM. Each result says who answered (`model`,
 ## Verified results
 | Check | Result |
 |---|---|
-| Webhook → full pipeline | `git push` → Jenkins build started **27 s later** ("Started by GitHub push"), all stages green in about 3 min, new version live on refresh |
+| Webhook → full pipeline | `git push` → Jenkins build started **27 s later** ("Started by GitHub push"); build #21 (merge of PR #12) ran all 11 stages green in **6 min 32 s**, including the paced Groq canary evaluation; new version live on refresh |
 | Eval gate | 21 cases (rule engine, build time): recall **1.00**, false-positive rate **0.00**. The gate *failed* (recall 0.67) when new bug cases were added before their rules existed. |
-| Canary eval | the benchmark against the live canary pod (Groq + rules, paced at ~5 calls/min) passes before every promotion |
+| Canary eval | the benchmark against the live canary pod, Groq + rules, paced at ~5 calls/min. Build #21: **21/21 answered by Groq**, recall **1.00**, FP **0.00**, mean latency 969 ms |
+| Missing secret stopped | build #20 ran before the Groq key was in Vault: Deploy canary failed, no canary was created, the old version kept serving |
 | Broken change stopped | build #18 (a merge that broke the test setup) failed at Unit tests; nothing was published or deployed |
 | Zero-downtime rollout | 185 health probes during the v10 → v11 rollout, **0 failures** |
 | HPA | ~240 req/s load (rules-only requests, so the LLM quota isn't touched) → **2 → 5 pods in ~30 s**, about 43k requests, 0 failures; scales back after the cool-down |
