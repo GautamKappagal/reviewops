@@ -54,4 +54,4 @@ def reviews(limit: int = 20):
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return render_index(settings, store.recent(20))
+    return render_index(settings, store.recent(20), engine=llm.name)
