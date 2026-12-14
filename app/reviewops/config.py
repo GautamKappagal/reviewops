@@ -10,6 +10,8 @@ class Settings:
     llm_backend: str      # "fake" (deterministic, default) or "ollama"
     ollama_url: str
     ollama_model: str
+    groq_api_key: str
+    groq_model: str
     max_history: int
 
 
@@ -20,5 +22,7 @@ def get_settings() -> Settings:
         llm_backend=os.getenv("LLM_BACKEND", "fake").lower(),
         ollama_url=os.getenv("OLLAMA_URL", "http://localhost:11434"),
         ollama_model=os.getenv("OLLAMA_MODEL", "llama3.2:1b"),
+        groq_api_key=os.getenv("GROQ_API_KEY", ""),
+        groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
         max_history=int(os.getenv("MAX_HISTORY", "50")),
     )
