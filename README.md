@@ -1,102 +1,156 @@
 # ReviewOps
 
-A grounded AI code-review assistant, delivered through a Jenkins - Docker - Ansible - Kubernetes - ELK pipeline.
-(CSE 816 Software Production Engineering final project.) See the proposal PDF for the full design.
+**A grounded AI code-review service, delivered through a DevSecOps pipeline.**
+CSE 816 Software Production Engineering, final project. Domain: **AIOps / DevSecOps**.
 
-## Project layout
+ReviewOps takes a unified diff, plus optional scanner findings, and returns a verdict (`pass` / `warn` / `block`) with comments tied to file and line.
+The model can raise issues, but the verdict policy lives in code: a high or critical finding always blocks.
+Around it sits the full pipeline the course asks for, **GitHub → Jenkins → Docker Hub → Ansible → Kubernetes → ELK**, with Vault for secrets.
+On every merge to `main`, the new version is tested, scanned, deployed as a canary, **evaluated on a benchmark while live**, and only then promoted, with zero downtime.
 
+```mermaid
+flowchart LR
+  dev[Developer] -->|PR merged to main| gh[GitHub]
+  gh -->|webhook via ngrok| jk[Jenkins]
+  subgraph CI [Jenkins pipeline]
+    t[Unit tests] --> eg[Eval gate<br/>21-case benchmark] --> cr[Self code review<br/>Semgrep + ReviewOps] --> b[Build image] --> tv[Trivy scan] --> p[Push]
+  end
+  jk --> t
+  vault[(Vault)] -.->|Docker Hub creds| p
+  p --> hub[(Docker Hub<br/>aishdocked/reviewops)]
+  p --> cs[Ansible: cluster setup] --> cn[Ansible: deploy canary] --> ce[Canary eval<br/>benchmark vs live pod] --> pr[Ansible: promote<br/>rolling update]
+  hub -.-> k8s
+  pr --> k8s[Kubernetes<br/>Deployment + HPA 2..5]
+  k8s -->|JSON logs| fb[Filebeat] --> ls[Logstash] --> es[(Elasticsearch)] --> kb[Kibana dashboard]
+```
+
+## How it meets the course requirements
+| Requirement | How |
+|---|---|
+| Version control | Git + GitHub: feature branch `ci-pipeline-setup` → pull request → `main` |
+| CI/CD | Jenkins declarative pipeline (`Jenkinsfile`), **GitHub hook trigger** (webhook through an ngrok tunnel) |
+| Automated tests | `pytest` unit and API tests, plus the **eval gate**: recall ≥ 0.8 and false-positive rate ≤ 0.2 on 21 seeded-bug and clean diffs |
+| Containerization | Multi-stage `app/Dockerfile` (`unit-test`, `eval-gate`, `runtime`); Docker Compose runs Jenkins, Vault and the app |
+| Push to Docker Hub | `aishdocked/reviewops:<build>` and `:latest`. Credentials come from **Vault**, never stored in Jenkins. |
+| Configuration management | Ansible playbooks and **roles**: `app_deploy` (namespace, Deployment, Service, HPA, canary/promote/discard), `k8s_cluster` (metrics-server), `elk` (ELK stack + dashboard import) |
+| Orchestration and scaling | Kubernetes (Docker Desktop), **HPA** with 2–5 replicas at a 60% CPU target |
+| Live patching | Rolling update with `maxUnavailable: 0` plus readiness probes: **0 failed requests** during a rollout |
+| Monitoring and logging | App emits structured JSON logs → Filebeat → Logstash → Elasticsearch → **Kibana dashboard** (stored as code) |
+| Security (DevSecOps) | Vault (read-only scoped token), Trivy image scan (fails on fixable CRITICAL CVEs), Semgrep, the service reviewing its own changes, non-root container, no secrets in git |
+
+## The pipeline (`Jenkinsfile`)
+| # | Stage | Fails the build when |
+|---|---|---|
+| 1 | Checkout | — |
+| 2 | Unit tests (`docker build --target unit-test`) | any test fails |
+| 3 | Eval gate (`--target eval-gate`) | recall < 0.8 or false-positive rate > 0.2 on `benchmark/cases` |
+| 4 | Code review: Semgrep findings + the diff of the change are fed to ReviewOps itself (`ci/ci_review.py`) | the verdict is `block` |
+| 5 | Build runtime image (tag = build number) | — |
+| 6 | Trivy scan | a CRITICAL CVE with a fix available (HIGH is reported only) |
+| 7 | Push to Docker Hub (credentials from Vault, throwaway `DOCKER_CONFIG`) | push fails |
+| 8 | Cluster setup (Ansible `k8s_cluster`, idempotent) | — |
+| 9 | Deploy canary (Ansible: 1 pod of the new image behind its own Service) | the pod isn't ready |
+| 10 | **Canary eval**: the benchmark runs against the live canary | the canary misses the thresholds → canary discarded |
+| 11 | Promote (Ansible: zero-downtime rolling update, canary removed) | — |
+
+`DEPLOY` (default `true`) controls stages 8–11. Any failure after the canary is created removes it again (`post { failure }`).
+
+## Repository layout
 ```
 reviewops/
-├── README.md
-├── Makefile                     # make venv | test | bench | run | build | up | down
-├── Jenkinsfile                  # webhook-triggered pipeline (build, test, eval gate, scan, push, deploy)
-├── docker-compose.yml           # local dev: reviewer app, Jenkins, Vault, optional Ollama
-├── .env.example                 # copy to .env (never commit .env)
-├── .gitignore  .dockerignore
+├── Jenkinsfile                 pipeline above
+├── docker-compose.yml          Jenkins (:8090 via JENKINS_PORT), Vault (:8200) + vault-init, reviewer (:8000), optional Ollama
+├── dev.ps1  Makefile           dev tasks on Windows (PowerShell) and Linux/macOS (make)
 ├── app/
-│   ├── Dockerfile               # stages: base, unit-test, eval-gate, runtime  (build from repo root)
-│   ├── requirements.txt  requirements-dev.txt  pytest.ini
-│   ├── reviewops/
-│   │   ├── main.py              # FastAPI: /health /version /review /reviews and the status page /
-│   │   ├── reviewer.py          # core logic: prompt -> LLM -> comments -> verdict policy
-│   │   ├── llm.py               # FakeLLM (deterministic rules) + OllamaLLM
-│   │   ├── diffutil.py          # unified-diff parser (added lines with file + line number)
-│   │   ├── schemas.py  config.py  store.py  ui.py
-│   │   ├── logging_setup.py     # structured JSON logs for ELK
-│   │   └── prompts/v1.txt       # versioned prompt (a prompt change is a release)
-│   └── tests/                   # test_core.py (stdlib), test_api.py (FastAPI)
-├── benchmark/
-│   ├── run_benchmark.py         # the EVAL GATE (recall / false-positive thresholds)
-│   └── cases/                   # seeded-bug and clean diffs + labels.json
-├── jenkins/                     # Jenkins image with docker CLI, ansible, kubectl + plugins.txt
+│   ├── Dockerfile              stages: base, unit-test, eval-gate, runtime (non-root, healthcheck)
+│   ├── reviewops/              FastAPI app: main.py, reviewer.py (policy), llm.py (FakeLLM rules + Ollama),
+│   │                           diffutil.py, ui.py (status page), logging_setup.py (JSON logs), prompts/v1.txt
+│   └── tests/                  unit + API tests
+├── benchmark/                  run_benchmark.py (eval gate, in-process or --url) + 21 labelled diff cases
+├── ci/ci_review.py             Semgrep JSON → findings → ReviewOps review of the change
+├── vault/                      bootstrap.sh (init/unseal/policy/token), set-dockerhub.sh, read-only policy
+├── jenkins/                    Jenkins image: docker CLI + buildx, Ansible + kubernetes.core, kubectl, plugins
 ├── ansible/
-│   ├── site.yml                 # one-time bootstrap (roles: docker, k8s_cluster, jenkins, vault, elk)
-│   ├── deploy.yml               # called by Jenkins: -e deploy_mode=canary|promote|discard|stable
-│   ├── group_vars/all.yml
-│   └── roles/
-│       ├── app_deploy/          # IMPLEMENTED: namespace, Deployment, Service, HPA, canary/promote
-│       └── docker k8s_cluster jenkins vault elk/   # placeholders to implement
-└── elk/                         # week 4 (Filebeat, Logstash, Kibana dashboards)
+│   ├── deploy.yml              -e deploy_mode=stable|canary|promote|discard
+│   ├── site.yml                platform roles (k8s_cluster; elk with --tags elk)
+│   └── roles/                  app_deploy, k8s_cluster, elk (+ docker, jenkins, vault placeholders)
+├── elk/
+│   ├── k8s/elk-stack.yaml      Elasticsearch, Logstash, Kibana, Filebeat DaemonSet
+│   └── kibana/reviewops-dashboard.ndjson   dashboard as code
+└── scripts/load_test.py        HPA load generator
 ```
 
-## Quick start
+## Running it (Windows + Docker Desktop)
+Prerequisites: Docker Desktop with **Kubernetes enabled**, Git, Python 3.11+ (for local tests), ngrok (for the webhook).
 
-**Without Docker** (needs Python 3.11+):
+```powershell
+# 1. Local checks (optional)
+./dev.ps1 venv; ./dev.ps1 test; ./dev.ps1 bench          # tests + "EVAL GATE: PASSED"
+
+# 2. Platform: Jenkins, Vault (+ auto-unseal), reviewer
+copy .env.example .env      # set DOCKERHUB_USER, JENKINS_PORT (e.g. 8090), VAULT_JENKINS_TOKEN (random string)
+docker compose up -d --build
+
+# 3. Docker Hub access token (Read & Write) into Vault: hidden prompt, nothing in shell history
+docker compose exec vault sh /scripts/set-dockerhub.sh
+
+# 4. ELK + Kibana dashboard on the cluster (from the Jenkins container, which has Ansible)
+#    see "Running Ansible by hand" below:  ansible-playbook site.yml --tags elk
+
+# 5. Webhook tunnel (keep it running), then add <url>/github-webhook/ as a GitHub push webhook
+ngrok http 8090
+```
+
+One-time Jenkins setup:
+- **Credentials:**
+  - `vault-jenkins-token`: type *Vault Token Credential*, value = `VAULT_JENKINS_TOKEN`
+  - `kubeconfig`: type *Secret file*, the `docker-desktop` kubeconfig with `server: https://desktop-control-plane:6443`
+- **Job `reviewops`:** *Pipeline from SCM*, branch `*/main`, script path `Jenkinsfile`.
+
+| What | URL |
+|---|---|
+| ReviewOps (Kubernetes, LoadBalancer) | http://localhost:30080 (status page with version and serving pod) |
+| Kibana dashboard "ReviewOps - review activity" | http://localhost:5601 |
+| Jenkins | http://localhost:8090 |
+| Vault | http://localhost:8200 |
+| ReviewOps (Compose, dev) | http://localhost:8000 |
+
+Try a review:
 ```bash
-make venv
-make test            # unit + API tests
-make bench           # eval gate; should print "EVAL GATE: PASSED"
-make run             # http://localhost:8000
-```
-Try it:
-```bash
-curl -s localhost:8000/review -H 'Content-Type: application/json' -d '{
-  "repo": "demo/app", "pr_number": 1,
-  "diff": "@@ -1,1 +1,2 @@\n x = 1\n+API_KEY = \"abcd1234\"\n"
-}'
-```
-Then open http://localhost:8000 to see the history, version and prompt badges.
-
-**With Docker:**
-```bash
-cp .env.example .env
-docker compose up -d --build reviewer      # app on :8000
-docker compose up -d                       # also Jenkins (:8080) and Vault (:8200)
+curl -s localhost:30080/review -H 'Content-Type: application/json' \
+  -d '{"repo":"demo/app","pr_number":1,"diff":"@@ -1,1 +1,2 @@\n x = 1\n+API_KEY = \"abcd1234\"\n"}'
 ```
 
-## How the pieces fit
-- `Jenkinsfile` builds Docker *targets*: `unit-test` and `eval-gate` fail the build if tests or the benchmark fail.
-- The eval gate runs `benchmark/run_benchmark.py` (default: recall >= 0.8, false-positive rate <= 0.2; override with `MIN_RECALL`, `MAX_FALSE_POSITIVE_RATE`).
-- Deploy goes through Ansible: `deploy_mode=canary` (1 new pod, own Service) -> benchmark against it -> `promote` (zero-downtime rolling update, canary removed) or `discard`.
-- `LLM_BACKEND=fake` (default) is deterministic; set `LLM_BACKEND=ollama` and `OLLAMA_MODEL` for a real model.
-- Verdict policy lives in code (`reviewer.decide_verdict`): the LLM can raise issues but can never approve a high/critical one.
+## Verified results
+| Check | Result |
+|---|---|
+| Webhook → full pipeline | `git push` → Jenkins build started **27 s later** ("Started by GitHub push"), all stages green in about 3 min, new version live on refresh |
+| Eval gate | 21 cases: recall **1.00**, false-positive rate **0.00**. The gate *failed* (recall 0.67) when new bug cases were added before their rules existed. |
+| Canary eval | the benchmark against the live canary pod passes before every promotion |
+| Zero-downtime rollout | 185 health probes during the v10 → v11 rollout, **0 failures** |
+| HPA | ~240 req/s load → **2 → 5 pods in ~30 s**, about 43k requests, 0 failures; scales back after the cool-down |
+| ELK | every `/review` call is a document in `reviewops-YYYY.MM.DD` with verdict, latency, app/prompt version, repo, PR |
+| Self code review | the pipeline blocked its own change twice (a risky call named in a comment; shell variable references read as secrets), and both led to rule fixes plus new benchmark cases |
 
-## Status of this baseline
-Verified in the generation environment: core unit tests (12), eval gate (pass, and fails when a rule is broken), YAML syntax of all configs, Kubernetes templates render to valid objects.
-**Not yet run** (no network/Docker/cluster there): the FastAPI layer + `test_api.py`, Docker builds, Compose, Jenkins, Ansible against a cluster. Expect small fixes on first run.
+## Security notes
+- **Vault** keeps its data in a volume; `vault-init` unseals it on start and recreates a **read-only** token (policy `jenkins-dockerhub-read`). The unseal key sits in a Docker volume, which is acceptable for a local demo only; use auto-unseal/KMS in production.
+- **Docker Hub:** an access token (not the password), read from Vault at push time and used with a per-build `DOCKER_CONFIG` that is deleted afterwards.
+- **Kubernetes:** the kubeconfig is a Jenkins secret-file credential and is never committed.
+- **Local-only shortcuts:** Jenkins runs as root with the Docker socket mounted.
 
 ## Troubleshooting
-- `pydantic-core` fails with a Rust/`maturin` error: your Python is newer than the installed wheels support.
-  `rm -rf .venv`, then `make venv`. If it still fails, use Python 3.12: `brew install python@3.12 && make venv PY=python3.12`.
-  (Docker images already use Python 3.12.)
-- `pip` DNS errors: check your internet/VPN; pip needs PyPI access.
+| Symptom | Cause / fix |
+|---|---|
+| Jenkins page shows 404 or another app | Port taken (e.g. a Windows Jenkins on 8080, WSL nginx on 8081). Set `JENKINS_PORT` in `.env`. |
+| `docker` not found in Jenkins | The image copies the CLI from `docker:27.5.1-cli` (Debian 13's `docker.io` has no CLI). Rebuild: `docker compose up -d --build jenkins`. |
+| Vault sealed after a restart | `docker compose up -d vault-init` |
+| App on NodePort not reachable from Windows | Docker Desktop (kind mode) publishes **LoadBalancer** ports on localhost, so the Service uses LoadBalancer:30080 |
+| Filebeat ships nothing | `/var/log/containers/*.log` are symlinks: `prospector.scanner.symlinks: true` |
+| Logstash / Kibana restarting | Out of memory; heap caps are set (`LS_JAVA_OPTS`, `NODE_OPTIONS`) |
+| Elastic image pull `short read: unexpected EOF` | Intermittent registry problem; delete the pod to retry |
+| Ansible ignores `ansible.cfg` on the Windows mount | Pass `-i inventory/hosts.ini` and `ANSIBLE_ROLES_PATH=roles` |
+| `pydantic-core` build error locally | Use Python 3.12/3.13 wheels: recreate `.venv` |
 
-## Next steps (matches the weekly plan)
-- W1: run everything above, set up the Jenkins job + webhook tunnel, create the cluster.
-- W2: Docker Hub credentials in Vault; Semgrep/Trivy findings into the prompt; more benchmark cases (target ~20).
-- W3: PR-comment bot (Flow B); canary eval stage (reach the canary via port-forward or NodePort); metrics-server + HPA load test.
-- W4: ELK (Filebeat -> Logstash -> Elasticsearch -> Kibana); implement remaining Ansible roles.
-
-## Known gaps / TODO
-- Jenkins container needs a kubeconfig that can reach your cluster (minikube/kind API is usually on localhost, which a container cannot see).
-- Jenkins runs as root with the Docker socket mounted: acceptable for a local baseline only.
-- `DOCKERHUB_USER` is a placeholder in `Jenkinsfile` and `ansible/group_vars/all.yml`.
-- Trivy is report-only (`--exit-code 0`) until you decide to enforce.
-
-## Git (when you are ready; nothing has been committed)
-```bash
-git init && git checkout -b main
-git add . && git commit -m "Baseline project skeleton"
-git remote add origin <your-repo-url> && git push -u origin main
-```
-Suggested workflow: short-lived feature branches and pull requests, so both members' commits show in history.
+## Team
+- **P1 (`Aishrma`):** app, Docker, Jenkins CI, Vault, Semgrep/Trivy, benchmark, Jenkins ↔ Kubernetes integration, ELK end-to-end fixes and dashboard.
+- **P2 (`GautamKappagal`):** Kubernetes deployment and Ansible `app_deploy` role, canary/promote/discard, HPA, ELK manifests and `elk` role.
