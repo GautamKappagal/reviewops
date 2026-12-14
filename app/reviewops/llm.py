@@ -96,6 +96,7 @@ class OllamaLLM:
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:
             return json.loads(resp.read().decode())["response"]
 
+
 class GroqLLM:
     """Hosted LLM backend using Groq's OpenAI-compatible API."""
 
@@ -110,24 +111,89 @@ class GroqLLM:
         if not self.api_key:
             raise RuntimeError("GROQ_API_KEY is not configured")
 
+        system_prompt = """
+            You are an experienced security-focused code reviewer.
+
+            Review the supplied code diff and identify genuine security
+            vulnerabilities introduced by the changes.
+
+            Return ONLY valid JSON in this structure:
+            {
+            "summary": "Brief review summary",
+            "comments": [
+                {
+                "file": "filename",
+                "line": 1,
+                "severity": "low|medium|high|critical",
+                "rule": "short-rule-name",
+                "message": "Explanation and suggested remediation"
+                }
+            ]
+            }
+
+            Severity classification:
+            - critical: Severe vulnerabilities with a direct and significant impact.
+            - high: Significant security vulnerabilities with clear potential impact.
+            - medium: Meaningful security weaknesses requiring attention.
+            - low: Minor security concerns with limited impact.
+
+            Reviewing guidelines:
+
+            1. Only report issues supported by concrete evidence in the
+            supplied code. Do not invent vulnerabilities.
+
+            2. Do not report missing input validation unless it creates
+            a demonstrable security or correctness problem.
+
+            3. Do not flag MD5 or SHA1 when used exclusively for
+            non-security purposes such as cache keys or checksums.
+
+            4. MD5 and SHA1 must be considered serious weaknesses when
+            used for password hashing or security-sensitive operations.
+
+            5. Do not assume code runs in production unless the diff
+            or supplied context establishes that.
+
+            6. Debug mode should generally be medium severity unless
+            there is evidence of production exposure or another
+            concrete security risk.
+
+            7. Do not classify ordinary reliability, maintainability,
+            or code-quality suggestions as security vulnerabilities.
+
+            8. Do not flag safe SQL queries using parameterized
+            statements.
+
+            9. Do not flag dangerous functions merely because they
+            appear in comments or documentation.
+
+            10. Distinguish between actual user-controlled input and
+                values that are trusted or hardcoded.
+
+            11. Prefer returning an empty comments array over
+                reporting speculative findings.
+
+            12. For every finding, identify the specific affected
+                line and explain the security impact.
+
+            13. Do not exaggerate severity. Assign the lowest severity
+                that accurately represents the demonstrated risk.
+
+            If no genuine security issues are found, return an empty
+            comments array and a brief positive summary.
+        """
+
         payload = json.dumps({
             "model": self.model,
             "messages": [
                 {
                     "role": "system",
-                    "content": (
-                        "You are a security code reviewer. "
-                        "Review the supplied diff and return ONLY valid JSON "
-                        "with this structure: "
-                        '{"summary": "string", "comments": ['
-                        '{"file": "string", "line": 1, '
-                        '"severity": "low|medium|high|critical", '
-                        '"rule": "string", "message": "string"}]}'
-                        " Only report issues supported by the code. "
-                        "Do not invent findings."
-                    )
+                    "content": system_prompt
                 },
-                {"role": "user", "content": prompt}
+                {
+                    "role": "user",
+                    "content": prompt
+                }
             ],
             "temperature": 0,
             "response_format": {"type": "json_object"}
