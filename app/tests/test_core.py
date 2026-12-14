@@ -133,6 +133,11 @@ class StoreAndUiTests(unittest.TestCase):
         self.assertNotIn("<b>x</b>", page)
         self.assertIn("&lt;b&gt;x&lt;/b&gt;", page)
 
+    def test_ui_shows_serving_pod(self):
+        import socket
+        page = render_index(SETTINGS, [])
+        self.assertIn(f"Served by pod <code>{socket.gethostname()}</code>", page)
+
 
 if __name__ == "__main__":
     unittest.main()
