@@ -1,0 +1,12 @@
+diff --git a/app/files.py b/app/files.py
+--- a/app/files.py
++++ b/app/files.py
+@@ -1,6 +1,10 @@
+ from flask import request, send_from_directory
+ 
+ UPLOAD_DIR = "/srv/uploads"
++
++@app.route("/download")
++def download():
++    # send_from_directory rejects paths that escape UPLOAD_DIR
++    return send_from_directory(UPLOAD_DIR, request.args["name"])

@@ -4,7 +4,8 @@
 CSE 816 Software Production Engineering, final project. Domain: **AIOps / DevSecOps**.
 
 ReviewOps takes a unified diff, plus optional scanner findings, and returns a verdict (`pass` / `warn` / `block`) with comments tied to file and line.
-The model can raise issues, but the verdict policy lives in code: a high or critical finding always blocks.
+Each review combines a **hosted LLM (Groq, `openai/gpt-oss-120b`)** with a **deterministic rule engine** that always runs and takes over when the LLM is rate-limited or down.
+The verdict policy lives in code: a high or critical finding always blocks. The LLM can add blockers the rules don't know about, but it can never approve one (see [The AI reviewer](#the-ai-reviewer)).
 Around it sits the full pipeline the course asks for, **GitHub → Jenkins → Docker Hub → Ansible → Kubernetes → ELK**, with Vault for secrets.
 On every merge to `main`, the new version is tested, scanned, deployed as a canary, **evaluated on a benchmark while live**, and only then promoted, with zero downtime.
 
@@ -17,10 +18,12 @@ flowchart LR
   end
   jk --> t
   vault[(Vault)] -.->|Docker Hub creds| p
+  vault -.->|Groq API key| cn
   p --> hub[(Docker Hub<br/>aishdocked/reviewops)]
   p --> cs[Ansible: cluster setup] --> cn[Ansible: deploy canary] --> ce[Canary eval<br/>benchmark vs live pod] --> pr[Ansible: promote<br/>rolling update]
   hub -.-> k8s
   pr --> k8s[Kubernetes<br/>Deployment + HPA 2..5]
+  k8s <-->|review: LLM + rules| groq[(Groq API<br/>gpt-oss-120b)]
   k8s -->|JSON logs| fb[Filebeat] --> ls[Logstash] --> es[(Elasticsearch)] --> kb[Kibana dashboard]
 ```
 
@@ -63,12 +66,12 @@ reviewops/
 ├── dev.ps1  Makefile           dev tasks on Windows (PowerShell) and Linux/macOS (make)
 ├── app/
 │   ├── Dockerfile              stages: base, unit-test, eval-gate, runtime (non-root, healthcheck)
-│   ├── reviewops/              FastAPI app: main.py, reviewer.py (policy), llm.py (FakeLLM rules + Ollama),
+│   ├── reviewops/              FastAPI app: main.py, reviewer.py (policy), llm.py (rules, Groq, Ollama),
 │   │                           diffutil.py, ui.py (status page), logging_setup.py (JSON logs), prompts/v1.txt
 │   └── tests/                  unit + API tests
-├── benchmark/                  run_benchmark.py (eval gate, in-process or --url) + 21 labelled diff cases
+├── benchmark/                  run_benchmark.py (eval gate, in-process or --url) + 21 labelled cases; heldout/ (8 cases the rules can't catch)
 ├── ci/ci_review.py             Semgrep JSON → findings → ReviewOps review of the change
-├── vault/                      bootstrap.sh (init/unseal/policy/token), set-dockerhub.sh, read-only policy
+├── vault/                      bootstrap.sh (init/unseal/policy/token), set-dockerhub.sh, set-groq.sh, read-only policy
 ├── jenkins/                    Jenkins image: docker CLI + buildx, Ansible + kubernetes.core, kubectl, plugins
 ├── ansible/
 │   ├── deploy.yml              -e deploy_mode=stable|canary|promote|discard
@@ -91,8 +94,9 @@ Prerequisites: Docker Desktop with **Kubernetes enabled**, Git, Python 3.11+ (fo
 copy .env.example .env      # set DOCKERHUB_USER, JENKINS_PORT (e.g. 8090), VAULT_JENKINS_TOKEN (random string)
 docker compose up -d --build
 
-# 3. Docker Hub access token (Read & Write) into Vault: hidden prompt, nothing in shell history
+# 3. Docker Hub access token (Read & Write) and the Groq API key into Vault: hidden prompts, nothing in shell history
 docker compose exec vault sh /scripts/set-dockerhub.sh
+docker compose exec vault sh /scripts/set-groq.sh        # key from https://console.groq.com/keys
 
 # 4. ELK + Kibana dashboard on the cluster (from the Jenkins container, which has Ansible)
 #    see "Running Ansible by hand" below:  ansible-playbook site.yml --tags elk
@@ -129,7 +133,7 @@ curl -s localhost:30080/review -H 'Content-Type: application/json' \
 | `elk` | `site.yml --tags elk` | Applies the ELK stack and imports the Kibana dashboard with a one-shot Job |
 | `docker` | `site.yml` | Checks the Docker Engine version and that the networks (`reviewops_default`, `kind`), volumes and platform containers exist |
 | `jenkins` | `site.yml` | Checks Jenkins answers, the plugins from `jenkins/plugins.txt` and the credential ids the `Jenkinsfile` uses are present (ids only, never secrets), and the pipeline's tools are installed |
-| `vault` | `site.yml` | Through Vault's API: unseals if needed, ensures KV v2 at `secret/`, rewrites the policy if it drifted from `vault/jenkins-dockerhub-read.hcl`, checks Jenkins' token can read `secret/data/dockerhub` **and nothing else**, and checks the secret exists (metadata only). Root-token tasks use `no_log`. |
+| `vault` | `site.yml` | Through Vault's API: unseals if needed, ensures KV v2 at `secret/`, rewrites the policy if it drifted from `vault/jenkins-dockerhub-read.hcl`, checks Jenkins' token can read `secret/data/dockerhub` and `secret/data/groq` **and nothing else**, and checks both secrets exist (metadata only). Root-token tasks use `no_log`. |
 
 All roles are idempotent: a second run reports `changed=0`.
 
@@ -144,20 +148,52 @@ docker compose exec -e KUBECONFIG=/tmp/kc -e ANSIBLE_ROLES_PATH=roles -w /worksp
 ```
 In Git Bash, prefix `docker compose exec` with `MSYS_NO_PATHCONV=1`.
 
+## The AI reviewer
+| Engine | Role |
+|---|---|
+| **Groq** `openai/gpt-oss-120b` (hosted LLM, `LLM_BACKEND=groq`, deployed) | Finds bugs, including classes the rules have no rule for (path traversal, SSRF, missing authorization, ...), and explains them |
+| **Rule engine** `fake-llm` (9 security rules) | Always runs: a deterministic floor, and the fallback when the LLM can't answer |
+| Ollama (local LLM, optional) | Supported; measured and found too noisy to gate builds |
+
+**Verdict policy:**
+- Any high/critical finding blocks, whoever raised it.
+- Rule and scanner findings of lower severity give `warn`.
+- Lower-severity LLM remarks are **advisory** (shown, not counted). That's where its false alarms came from.
+
+**Free-tier safety (100 requests/day, 8k tokens/min):**
+- retry on short 429s
+- a **circuit breaker** after long ones
+- a per-pod call budget
+- `"mode": "rules"` for load tests
+
+A review never fails because of the LLM. Each result says who answered (`model`, `llm_status`), and so do the status page and the Kibana panel *who answered*.
+
+| Measured (details: [docs/LLM_EVAL.md](docs/LLM_EVAL.md)) | Recall | False-positive rate | Latency |
+|---|---|---|---|
+| Main set (21 cases), rules only | 1.00 | 0.00 | < 1 ms |
+| Main set, Groq alone | 1.00 | 0.22 (fails the gate) | ~1 s |
+| **Main set, Groq + rules (deployed)** | **1.00** | **0.00** | ~1 s |
+| Held-out set (6 bugs the rules can't catch), rules only | 0.00 | 0.00 | |
+| **Held-out set, Groq + rules** | **0.67** | 0.00 | |
+| Local `qwen2.5-coder:3b` / `llama3.2:1b` (Ollama, CPU) | 0.92 / 1.00 | 0.89 / 1.00 (fail) | 7.5 s / 4–6 s |
+
 ## Verified results
 | Check | Result |
 |---|---|
 | Webhook → full pipeline | `git push` → Jenkins build started **27 s later** ("Started by GitHub push"), all stages green in about 3 min, new version live on refresh |
-| Eval gate | 21 cases: recall **1.00**, false-positive rate **0.00**. The gate *failed* (recall 0.67) when new bug cases were added before their rules existed. |
-| Canary eval | the benchmark against the live canary pod passes before every promotion |
+| Eval gate | 21 cases (rule engine, build time): recall **1.00**, false-positive rate **0.00**. The gate *failed* (recall 0.67) when new bug cases were added before their rules existed. |
+| Canary eval | the benchmark against the live canary pod (Groq + rules, paced at ~5 calls/min) passes before every promotion |
+| Broken change stopped | build #18 (a merge that broke the test setup) failed at Unit tests; nothing was published or deployed |
 | Zero-downtime rollout | 185 health probes during the v10 → v11 rollout, **0 failures** |
-| HPA | ~240 req/s load → **2 → 5 pods in ~30 s**, about 43k requests, 0 failures; scales back after the cool-down |
+| HPA | ~240 req/s load (rules-only requests, so the LLM quota isn't touched) → **2 → 5 pods in ~30 s**, about 43k requests, 0 failures; scales back after the cool-down |
 | ELK | every `/review` call is a document in `reviewops-YYYY.MM.DD` with verdict, latency, app/prompt version, repo, PR |
 | Self code review | the pipeline blocked its own change twice (a risky call named in a comment; shell variable references read as secrets), and both led to rule fixes plus new benchmark cases |
 
 ## Security notes
 - **Vault** keeps its data in a volume; `vault-init` unseals it on start and recreates a **read-only** token (policy `jenkins-dockerhub-read`). The unseal key sits in a Docker volume, which is acceptable for a local demo only; use auto-unseal/KMS in production.
 - **Docker Hub:** an access token (not the password), read from Vault at push time and used with a per-build `DOCKER_CONFIG` that is deleted afterwards.
+- **Groq API key:** stored in Vault (`secret/groq`). The deploy stages read it, and Ansible writes the Kubernetes Secret `reviewops-llm` (`no_log`). The pods read it from there. It is never in git, the image or the build log (Jenkins masks it). A hash of it on the pod template makes a rotated key roll the pods.
+- **Data leaving the cluster:** with the Groq backend, reviewed diffs are sent to Groq's API. Use `LLM_BACKEND=fake` or `ollama` for code that must stay local.
 - **Kubernetes:** the kubeconfig is a Jenkins secret-file credential and is never committed.
 - **Local-only shortcuts:** Jenkins runs as root with the Docker socket mounted.
 
@@ -173,7 +209,9 @@ In Git Bash, prefix `docker compose exec` with `MSYS_NO_PATHCONV=1`.
 | Elastic image pull `short read: unexpected EOF` | Intermittent registry problem; delete the pod to retry |
 | Ansible ignores `ansible.cfg` on the Windows mount | Pass `-i inventory/hosts.ini` and `ANSIBLE_ROLES_PATH=roles` |
 | `pydantic-core` build error locally | Use Python 3.12/3.13 wheels: recreate `.venv` |
+| Build fails in **Deploy canary**: secret `secret/groq` not found / "GROQ_API_KEY is empty" | Store the key: `docker compose exec vault sh /scripts/set-groq.sh` |
+| Reviews show `llm_status: fallback` / "Groq rate limit" | Free-tier quota used up (100 requests/day). Reviews keep working on the rules; Groq is retried after the circuit breaker's pause |
 
 ## Team
-- **P1 (`Aishrma`):** app, Docker, Jenkins CI, Vault, Semgrep/Trivy, benchmark, Jenkins ↔ Kubernetes integration, ELK end-to-end fixes and dashboard.
-- **P2 (`GautamKappagal`):** Kubernetes deployment and Ansible `app_deploy` role, canary/promote/discard, HPA, ELK manifests and `elk` role.
+- **P1 (`Aishrma`):** app, Docker, Jenkins CI, Vault, Semgrep/Trivy, benchmark, Jenkins ↔ Kubernetes integration, ELK end-to-end fixes and dashboard, Groq hardening (fallback, rate limits, Vault → Kubernetes Secret) and the LLM evaluation.
+- **P2 (`GautamKappagal`):** Kubernetes deployment and Ansible `app_deploy` role, canary/promote/discard, HPA, ELK manifests and `elk` role, local-LLM testing and the Groq backend.

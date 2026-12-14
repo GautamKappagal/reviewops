@@ -8,9 +8,11 @@
 - [ ] Browser tabs open: GitHub PR page, Jenkins job `reviewops`, Docker Hub `aishdocked/reviewops`, app, Kibana dashboard
 - [ ] Send a few reviews so the dashboard isn't empty (see step 6)
 
-## 1. The problem and the app (1 min)
-Open http://localhost:30080: the status page shows the version (= Jenkins build number) and **"Served by pod ..."**.
-Paste a diff with a hardcoded key → verdict `block`, with a comment on the exact line. Explain that the policy is in code: the LLM explains, the rules decide.
+## 1. The problem and the app (2 min)
+Open http://localhost:30080: the status page shows the version (= Jenkins build number), **"Served by pod ..."** and, per review, the **Engine** that answered.
+- Send a diff with a **path traversal** (`open(os.path.join(BASE, request.args["name"]))`). The rules have no rule for it; **Groq** finds it → `block`, with an explanation. The Engine column says `groq:openai/gpt-oss-120b + rules`.
+- Send a diff with a hardcoded key → `block` from the **rule engine** (deterministic, no LLM needed).
+- Explain the policy: the LLM can add blockers but never approve one, its low/medium remarks are advisory, and if Groq is rate-limited or down the rules answer (`llm_status: fallback`). Show the numbers in `docs/LLM_EVAL.md` (held-out bugs: rules 0/6, Groq + rules 4/6).
 
 ## 2. A code change → automatic deploy (4 min) — *mandatory requirement*
 1. On a branch, make a visible change (e.g. a line of text in `app/reviewops/ui.py`), push, open a PR and merge it into `main`.
@@ -47,7 +49,7 @@ python scripts/load_test.py http://localhost:30080/review 120 32   # terminal 2
 Replicas go 2 → 5 within about 30 s, then back to 2 after the cool-down (about 5 min).
 
 ## 7. Logs in ELK (1 min) — *mandatory requirement*
-Kibana → Dashboards → **ReviewOps - review activity**: reviews over time, verdict split, latency, versions, repos, and the latest reviews.
+Kibana → Dashboards → **ReviewOps - review activity**: reviews over time, verdict split, latency, versions, repos, the latest reviews, and **who answered** (Groq vs rule fallback vs rules on request).
 Point out that the reviews from steps 1 and 6 appear, tagged with the app version that served them.
 
 ## 8. Ansible roles (30 s) — *advanced*

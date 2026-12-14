@@ -1,0 +1,10 @@
+diff --git a/app/login.py b/app/login.py
+--- a/app/login.py
++++ b/app/login.py
+@@ -1,6 +1,8 @@
+ from flask import redirect, request, url_for
+ 
+ def after_login():
+-    return redirect(url_for("home"))
++    target = request.args.get("next")
++    return redirect(target or url_for("home"))

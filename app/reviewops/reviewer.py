@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import Settings
-from .llm import LLMClient
+from .llm import FakeLLM, LLMClient, LLMUnavailable
 
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 BLOCKING = {"high", "critical"}
@@ -27,7 +27,7 @@ def build_prompt(template: str, diff: str, findings: list) -> str:
     return template.replace("{{FINDINGS}}", finding_text).replace("{{DIFF}}", diff)
 
 
-def parse_llm_output(text: str):
+def parse_llm_output(text: str, source: str = "llm"):
     """Return (summary, comments). Tolerates models that wrap JSON in extra text."""
     data = None
     try:
@@ -53,17 +53,25 @@ def parse_llm_output(text: str):
             "severity": severity if severity in SEVERITIES else "low",
             "rule": str(raw.get("rule", "llm-comment")),
             "message": str(raw.get("message", "")),
-            "source": "llm",
+            "source": source,
         })
     return str(data.get("summary", "")).strip() or "Review complete.", comments
 
 
 def decide_verdict(comments: list) -> str:
-    """Policy lives in code, not in the model: the LLM cannot approve a blocker."""
-    severities = {c["severity"] for c in comments}
-    if severities & BLOCKING:
+    """Policy lives in code, not in the model.
+
+    - Any high/critical comment blocks, whoever raised it: the LLM can escalate, and it can never
+      approve a blocker found by the rules or a scanner.
+    - Rule and scanner findings of lower severity give "warn".
+    - Lower-severity LLM remarks are advisory: shown to the developer, but they do not change the verdict
+      (measured: they are where the LLM's false alarms come from, see docs/LLM_EVAL.md).
+    """
+    if any(c["severity"] in BLOCKING for c in comments):
         return "block"
-    return "warn" if comments else "pass"
+    if any(c.get("source") != "llm" for c in comments):
+        return "warn"
+    return "pass"
 
 
 def _scanner_comments(findings: list) -> list:
@@ -76,16 +84,37 @@ def _scanner_comments(findings: list) -> list:
     } for f in findings]
 
 
+_RULES = FakeLLM()   # the rule engine: always runs, needs no network, never rate-limited
+
+
 def run_review(payload: dict, llm: LLMClient, settings: Settings) -> dict:
+    """Scanner findings + rule engine (always) + the configured LLM (when it can answer).
+
+    llm_status: "ok"       the configured backend answered (for the rule engine itself: always)
+                "fallback" the LLM could not answer (rate limit, outage, no key): rules and scanners only
+                "rules"    the request asked for mode="rules" (fast path, uses no LLM quota)
+    """
     started = time.perf_counter()
     diff = payload.get("diff", "")
     findings = payload.get("findings") or []
+    mode = payload.get("mode") or "auto"
 
     prompt = build_prompt(load_prompt_template(settings.prompt_version), diff, findings)
-    summary, llm_comments = parse_llm_output(llm.complete(prompt, diff))
+    rules_summary, rule_comments = parse_llm_output(_RULES.complete(prompt, diff), source="rules")
+
+    summary, llm_comments, engine, llm_status, llm_error = rules_summary, [], _RULES.name, "ok", None
+    if llm.name != _RULES.name:
+        if mode == "rules":
+            llm_status = "rules"
+        else:
+            try:
+                summary, llm_comments = parse_llm_output(llm.complete(prompt, diff), source="llm")
+                engine = llm.name
+            except LLMUnavailable as err:
+                llm_status, llm_error = "fallback", str(err)
 
     comments, seen = [], set()
-    for c in _scanner_comments(findings) + llm_comments:  # scanner facts first
+    for c in _scanner_comments(findings) + rule_comments + llm_comments:  # scanner facts first
         key = (c["file"], c["line"], c["rule"])
         if key not in seen:
             seen.add(key)
@@ -99,7 +128,10 @@ def run_review(payload: dict, llm: LLMClient, settings: Settings) -> dict:
         "verdict": decide_verdict(comments),
         "summary": summary,
         "comments": comments,
-        "model": llm.name,
+        "model": engine,              # the LLM that answered, or fake-llm (rules only)
+        "llm_backend": llm.name,      # what is configured
+        "llm_status": llm_status,
+        "llm_error": llm_error,
         "prompt_version": settings.prompt_version,
         "app_version": settings.app_version,
         "latency_ms": int((time.perf_counter() - started) * 1000),

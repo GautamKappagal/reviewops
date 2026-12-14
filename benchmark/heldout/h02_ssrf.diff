@@ -1,0 +1,12 @@
+diff --git a/app/preview.py b/app/preview.py
+--- a/app/preview.py
++++ b/app/preview.py
+@@ -1,4 +1,9 @@
+ import requests
+ from flask import request, jsonify
+ 
++@app.route("/preview")
++def preview():
++    url = request.args["url"]
++    page = requests.get(url, timeout=5)
++    return jsonify({"title": page.text[:200]})

@@ -7,6 +7,17 @@ from .config import Settings
 BADGE = {"pass": "#2e7d32", "warn": "#ed6c02", "block": "#c62828"}
 
 
+def _engine(review: dict) -> str:
+    """Who answered: the LLM, the rule fallback (and why), or rules on request."""
+    status = review.get("llm_status", "ok")
+    if status == "fallback":
+        return f"rules (LLM unavailable: {review.get('llm_error') or 'error'})"
+    if status == "rules":
+        return "rules (requested)"
+    model = review.get("model", "?")
+    return model if model == "fake-llm" else f"{model} + rules"
+
+
 def render_index(settings: Settings, reviews: list) -> str:
     rows = []
     for r in reviews:
@@ -20,9 +31,10 @@ def render_index(settings: Settings, reviews: list) -> str:
             f"<td>{len(r['comments'])}</td>"
             f"<td>{escape(r['summary'])}</td>"
             f"<td>{escape(r['prompt_version'])}</td>"
+            f"<td>{escape(_engine(r))}</td>"
             "</tr>"
         )
-    body = "\n".join(rows) or "<tr><td colspan='6'>No reviews yet. POST a diff to /review.</td></tr>"
+    body = "\n".join(rows) or "<tr><td colspan='7'>No reviews yet. POST a diff to /review.</td></tr>"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10">
 <title>ReviewOps</title>
@@ -39,7 +51,7 @@ def render_index(settings: Settings, reviews: list) -> str:
  <span class="badge">backend {escape(settings.llm_backend)}</span>
 </p>
 <h2>Recent reviews</h2>
-<table><tr><th>Time (UTC)</th><th>PR</th><th>Verdict</th><th>Comments</th><th>Summary</th><th>Prompt</th></tr>
+<table><tr><th>Time (UTC)</th><th>PR</th><th>Verdict</th><th>Comments</th><th>Summary</th><th>Prompt</th><th>Engine</th></tr>
 {body}
 </table>
 <p style='color:#666;font-size:13px'>Served by pod <code>{escape(socket.gethostname())}</code> &middot; refresh to see the load balancer pick another replica.</p>

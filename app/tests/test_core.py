@@ -8,7 +8,10 @@ from reviewops.reviewer import decide_verdict, parse_llm_output, run_review
 from reviewops.store import ReviewStore
 from reviewops.ui import render_index
 
-SETTINGS = Settings("test", "v1", "fake", "http://x", "m", 5)
+# Keyword arguments, so adding a setting can't silently shift the others (positional args broke build #18).
+SETTINGS = Settings(app_version="test", prompt_version="v1", llm_backend="fake", ollama_url="http://x",
+                    ollama_model="m", groq_api_key="", groq_model="test-model", groq_max_calls_per_min=5,
+                    max_history=5)
 
 SECRET_DIFF = """diff --git a/app/db.py b/app/db.py
 --- a/app/db.py
