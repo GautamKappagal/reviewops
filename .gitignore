@@ -5,3 +5,8 @@ __pycache__/
 .env
 *.retry
 .DS_Store
+
+# CI self-review outputs (ci/ci_review.py)
+change.diff
+semgrep.json
+review.json
