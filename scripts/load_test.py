@@ -3,7 +3,7 @@
 
   python scripts/load_test.py <review-url> <seconds> <threads>
 
-Requests use mode "rules" (rule engine only), so the test never uses the Groq quota.
+Requests use mode "rules" (rule engine only), so the test never calls the LLM (no API cost or quota).
 
 From Windows the LoadBalancer path is the bottleneck (~12 req/s), so for a real scale-up run
 it from the Jenkins container, which is on the cluster network:

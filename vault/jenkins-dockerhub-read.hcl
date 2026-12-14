@@ -4,7 +4,12 @@ path "secret/data/dockerhub" {
   capabilities = ["read"]
 }
 
-# Groq API key for the deployed LLM backend (read in the deploy stages, passed to a Kubernetes Secret).
+# API key of the deployed LLM backend, OpenRouter (read in the deploy stages, passed to a Kubernetes Secret).
+path "secret/data/openrouter" {
+  capabilities = ["read"]
+}
+
+# Groq API key: the earlier free-tier backend, kept so it can be switched back on.
 path "secret/data/groq" {
   capabilities = ["read"]
 }

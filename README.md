@@ -4,7 +4,7 @@
 CSE 816 Software Production Engineering, final project. Domain: **AIOps / DevSecOps**.
 
 ReviewOps takes a unified diff, plus optional scanner findings, and returns a verdict (`pass` / `warn` / `block`) with comments tied to file and line.
-Each review combines a **hosted LLM (Groq, `openai/gpt-oss-120b`)** with a **deterministic rule engine** that always runs and takes over when the LLM is rate-limited or down.
+Each review combines a **hosted LLM (`openai/gpt-oss-120b` through OpenRouter)** with a **deterministic rule engine** that always runs and takes over when the LLM is rate-limited or down.
 The verdict policy lives in code: a high or critical finding always blocks. The LLM can add blockers the rules don't know about, but it can never approve one (see [The AI reviewer](#the-ai-reviewer)).
 Around it sits the full pipeline the course asks for, **GitHub → Jenkins → Docker Hub → Ansible → Kubernetes → ELK**, with Vault for secrets.
 On every merge to `main`, the new version is tested, scanned, deployed as a canary, **evaluated on a benchmark while live**, and only then promoted, with zero downtime.
@@ -18,12 +18,12 @@ flowchart LR
   end
   jk --> t
   vault[(Vault)] -.->|Docker Hub creds| p
-  vault -.->|Groq API key| cn
+  vault -.->|OpenRouter API key| cn
   p --> hub[(Docker Hub<br/>aishdocked/reviewops)]
   p --> cs[Ansible: cluster setup] --> cn[Ansible: deploy canary] --> ce[Canary eval<br/>benchmark vs live pod] --> pr[Ansible: promote<br/>rolling update]
   hub -.-> k8s
   pr --> k8s[Kubernetes<br/>Deployment + HPA 2..5]
-  k8s <-->|review: LLM + rules| groq[(Groq API<br/>gpt-oss-120b)]
+  k8s <-->|review: LLM + rules| llm[(OpenRouter API<br/>gpt-oss-120b)]
   k8s -->|JSON logs| fb[Filebeat] --> ls[Logstash] --> es[(Elasticsearch)] --> kb[Kibana dashboard]
 ```
 
@@ -66,12 +66,12 @@ reviewops/
 ├── dev.ps1  Makefile           dev tasks on Windows (PowerShell) and Linux/macOS (make)
 ├── app/
 │   ├── Dockerfile              stages: base, unit-test, eval-gate, runtime (non-root, healthcheck)
-│   ├── reviewops/              FastAPI app: main.py, reviewer.py (policy), llm.py (rules, Groq, Ollama),
+│   ├── reviewops/              FastAPI app: main.py, reviewer.py (policy), llm.py (rules, OpenRouter, Groq, Ollama),
 │   │                           diffutil.py, ui.py (status page), logging_setup.py (JSON logs), prompts/v1.txt
 │   └── tests/                  unit + API tests
 ├── benchmark/                  run_benchmark.py (eval gate, in-process or --url) + 21 labelled cases; heldout/ (8 cases the rules can't catch)
 ├── ci/ci_review.py             Semgrep JSON → findings → ReviewOps review of the change
-├── vault/                      bootstrap.sh (init/unseal/policy/token), set-dockerhub.sh, set-groq.sh, read-only policy
+├── vault/                      bootstrap.sh (init/unseal/policy/token), set-dockerhub.sh, set-openrouter.sh, set-groq.sh, read-only policy
 ├── jenkins/                    Jenkins image: docker CLI + buildx, Ansible + kubernetes.core, kubectl, plugins
 ├── ansible/
 │   ├── deploy.yml              -e deploy_mode=stable|canary|promote|discard
@@ -83,13 +83,13 @@ reviewops/
 └── scripts/load_test.py        HPA load generator
 ```
 
-## How to run (with Groq)
-The deployed reviewer is **Groq `openai/gpt-oss-120b` + the rule engine**. `fake` (rules only) and `ollama` remain as settings for offline tests and experiments.
+## How to run (with OpenRouter)
+The deployed reviewer is **`openai/gpt-oss-120b` through OpenRouter + the rule engine**. `groq` (the free-tier backend used before), `fake` (rules only) and `ollama` remain as settings for offline tests and experiments.
 
 ### Prerequisites
 - Windows 11 (or Linux/macOS) with **Docker Desktop**, and **Kubernetes enabled** in its settings (context `docker-desktop`)
 - Git, Python 3.11+ (only for local tests), ngrok (for the GitHub webhook)
-- Accounts: Docker Hub (an access token with Read & Write) and **Groq** (a free API key from https://console.groq.com/keys)
+- Accounts: Docker Hub (an access token with Read & Write) and **OpenRouter** (an API key from https://openrouter.ai/settings/keys with a few dollars of credit; a review costs about $0.0001)
 
 ### 1. Configure
 ```powershell
@@ -100,7 +100,7 @@ Edit `.env`:
 - `DOCKERHUB_USER`
 - `JENKINS_PORT` (e.g. `8090` if 8080 is taken)
 - `VAULT_JENKINS_TOKEN` (any random string)
-- `LLM_BACKEND=groq` and `GROQ_API_KEY=<your key>` (used only by the local dev service on :8000; `.env` is gitignored)
+- `LLM_BACKEND=openrouter` and `OPENROUTER_API_KEY=<your key>` (used only by the local dev service on :8000; `.env` is gitignored)
 
 ### 2. Start the platform (Jenkins, Vault with auto-unseal, dev reviewer)
 ```powershell
@@ -111,10 +111,10 @@ docker compose logs vault-init          # expect "vault-init: ready"
 ### 3. Store the secrets in Vault (hidden prompts, nothing in shell history)
 ```powershell
 docker compose exec vault sh /scripts/set-dockerhub.sh   # Docker Hub username + access token
-docker compose exec vault sh /scripts/set-groq.sh        # Groq API key
-docker compose restart vault-init; docker compose logs vault-init   # expect "secret/groq present"
+docker compose exec vault sh /scripts/set-openrouter.sh  # OpenRouter API key
+docker compose restart vault-init; docker compose logs vault-init   # expect "secret/openrouter present"
 ```
-Store the Groq key **before** the first deploy: the deploy stages read it from Vault and fail if it's missing.
+Store the OpenRouter key **before** the first deploy: the deploy stages read it from Vault and fail if it's missing.
 
 ### 4. One-time Jenkins setup (http://localhost:8090)
 - **Credentials:**
@@ -126,14 +126,14 @@ Store the Groq key **before** the first deploy: the deploy stages read it from V
 Run `ngrok http 8090` (keep it running), then add `<ngrok-url>/github-webhook/` as a push webhook in the GitHub repo settings.
 
 ### 6. Deploy
-Merge a pull request into `main` (or click **Build Now**). The pipeline tests, builds, scans and pushes the image. It then sets up the cluster (metrics-server), deploys a canary with the Groq key from Vault (Kubernetes Secret `reviewops-llm`), evaluates the live canary and promotes it. That takes about 6–7 minutes, mostly the Groq evaluation paced for the free tier. The first run also needs ELK: `ansible-playbook site.yml --tags elk` (see [Running Ansible by hand](#running-ansible-by-hand)).
+Merge a pull request into `main` (or click **Build Now**). The pipeline tests, builds, scans and pushes the image. It then sets up the cluster (metrics-server), deploys a canary with the OpenRouter key from Vault (Kubernetes Secret `reviewops-llm`), evaluates the live canary and promotes it. The first run also needs ELK: `ansible-playbook site.yml --tags elk` (see [Running Ansible by hand](#running-ansible-by-hand)).
 
 ### 7. Check that it works
 ```powershell
 curl.exe -s localhost:30080/version
-# {"app_version":"<build>","prompt_version":"v1","model":"groq:openai/gpt-oss-120b"}
+# {"app_version":"<build>","prompt_version":"v1","model":"openrouter:openai/gpt-oss-120b"}
 ```
-Open http://localhost:30080. The status page shows the **AI engine** (Groq LLM + rule engine), verdict and engine statistics, recent reviews with expandable findings, and a **Try a review** box. Click **Path traversal (AI finds it)**, then **Review**: the verdict is `block`, with a `path-traversal` finding from source `llm` (no rule exists for it).
+Open http://localhost:30080. The status page shows the **AI engine** (OpenRouter LLM + rule engine), verdict and engine statistics, recent reviews with expandable findings, and a **Try a review** box. Click **Path traversal (AI finds it)**, then **Review**: the verdict is `block`, with a `path-traversal` finding from source `llm` (no rule exists for it).
 
 From a shell:
 ```powershell
@@ -141,13 +141,13 @@ $diff = "diff --git a/app/files.py b/app/files.py`n--- a/app/files.py`n+++ b/app
 Invoke-RestMethod localhost:30080/review -Method Post -ContentType application/json -Body (@{repo='demo/app'; pr_number=7; diff=$diff} | ConvertTo-Json) |
   Select-Object verdict, model, llm_status, latency_ms
 ```
-Expected: `block`, `groq:openai/gpt-oss-120b`, `ok`, about 1000 ms. If the free-tier quota is used up, `llm_status` is `fallback` and the rules answer.
+Expected: `block`, `openrouter:openai/gpt-oss-120b`, `ok`, about 2000 ms. If OpenRouter is unreachable or the credit is used up, `llm_status` is `fallback` and the rules answer.
 
 ### Local development
 ```powershell
 ./dev.ps1 venv; ./dev.ps1 test      # unit + API tests (offline, rules backend)
 ./dev.ps1 bench                     # eval gate on the rule engine: "EVAL GATE: PASSED"
-./dev.ps1 bench-llm                 # main + held-out benchmark against Groq on :8000 (uses ~29 Groq requests)
+./dev.ps1 bench-llm                 # main + held-out benchmark with the LLM from .env (29 requests, ~$0.002)
 ```
 
 | What | URL |
@@ -166,7 +166,7 @@ Expected: `block`, `groq:openai/gpt-oss-120b`, `ok`, about 1000 ms. If the free-
 | `elk` | `site.yml --tags elk` | Applies the ELK stack and imports the Kibana dashboard with a one-shot Job |
 | `docker` | `site.yml` | Checks the Docker Engine version and that the networks (`reviewops_default`, `kind`), volumes and platform containers exist |
 | `jenkins` | `site.yml` | Checks Jenkins answers, the plugins from `jenkins/plugins.txt` and the credential ids the `Jenkinsfile` uses are present (ids only, never secrets), and the pipeline's tools are installed |
-| `vault` | `site.yml` | Through Vault's API: unseals if needed, ensures KV v2 at `secret/`, rewrites the policy if it drifted from `vault/jenkins-dockerhub-read.hcl`, checks Jenkins' token can read `secret/data/dockerhub` and `secret/data/groq` **and nothing else**, and checks both secrets exist (metadata only). Root-token tasks use `no_log`. |
+| `vault` | `site.yml` | Through Vault's API: unseals if needed, ensures KV v2 at `secret/`, rewrites the policy if it drifted from `vault/jenkins-dockerhub-read.hcl`, checks Jenkins' token can read `secret/data/dockerhub` and the LLM key `secret/data/openrouter` **and nothing else**, and checks both secrets exist (metadata only). Root-token tasks use `no_log`. |
 
 All roles are idempotent: a second run reports `changed=0`.
 
@@ -184,8 +184,9 @@ In Git Bash, prefix `docker compose exec` with `MSYS_NO_PATHCONV=1`.
 ## The AI reviewer
 | Engine | Role |
 |---|---|
-| **Groq** `openai/gpt-oss-120b` (hosted LLM, `LLM_BACKEND=groq`, deployed) | Finds bugs, including classes the rules have no rule for (path traversal, SSRF, missing authorization, ...), and explains them |
+| **OpenRouter** `openai/gpt-oss-120b` (hosted LLM, `LLM_BACKEND=openrouter`, deployed) | Finds bugs, including classes the rules have no rule for (path traversal, SSRF, missing authorization, ...), and explains them |
 | **Rule engine** `fake-llm` (9 security rules) | Always runs: a deterministic floor, and the fallback when the LLM can't answer |
+| Groq `openai/gpt-oss-120b` (`LLM_BACKEND=groq`, optional) | The same model on Groq's free tier; used first, replaced because of its 100 requests/day cap |
 | Ollama (local LLM, optional) | Supported; measured and found too noisy to gate builds |
 
 **Verdict policy:**
@@ -193,30 +194,31 @@ In Git Bash, prefix `docker compose exec` with `MSYS_NO_PATHCONV=1`.
 - Rule and scanner findings of lower severity give `warn`.
 - Lower-severity LLM remarks are **advisory** (shown, not counted). That's where its false alarms came from.
 
-**Free-tier safety (100 requests/day, 8k tokens/min):**
-- retry on short 429s
-- a **circuit breaker** after long ones
-- a per-pod call budget
-- `"mode": "rules"` for load tests
+**Cost and outage safety:**
+- retry on short 429s, and a **circuit breaker** after long ones or when the credit runs out (HTTP 402)
+- a per-pod call budget (30 calls/min), which bounds the cost if `/review` is flooded
+- `"mode": "rules"` for load tests (no LLM calls)
 
 A review never fails because of the LLM. Each result says who answered (`model`, `llm_status`), and so do the status page and the Kibana panel *who answered*.
 
 | Measured (details: [docs/LLM_EVAL.md](docs/LLM_EVAL.md)) | Recall | False-positive rate | Latency |
 |---|---|---|---|
 | Main set (21 cases), rules only | 1.00 | 0.00 | < 1 ms |
-| Main set, Groq alone | 1.00 | 0.22 (fails the gate) | ~1 s |
-| **Main set, Groq + rules (deployed)** | **1.00** | **0.00** | ~1 s |
+| Main set, gpt-oss-120b alone (Groq run) | 1.00 | 0.22 (fails the gate) | ~1 s |
+| Main set, Groq + rules | 1.00 | 0.00 | ~1 s |
+| **Main set, OpenRouter + rules (deployed)** | **1.00** | **0.00** | ~2.5 s |
 | Held-out set (6 bugs the rules can't catch), rules only | 0.00 | 0.00 | |
-| **Held-out set, Groq + rules** | **0.67** | 0.00 | |
+| Held-out set, Groq + rules | 0.67 | 0.00 | |
+| **Held-out set, OpenRouter + rules** | **0.67** | 0.00 | ~2.3 s |
 | Local `qwen2.5-coder:3b` / `llama3.2:1b` (Ollama, CPU) | 0.92 / 1.00 | 0.89 / 1.00 (fail) | 7.5 s / 4–6 s |
 
 ## Verified results
 | Check | Result |
 |---|---|
-| Webhook → full pipeline | `git push` → Jenkins build started **27 s later** ("Started by GitHub push"); build #21 (merge of PR #12) ran all 11 stages green in **6 min 32 s**, including the paced Groq canary evaluation; new version live on refresh |
+| Webhook → full pipeline | `git push` → Jenkins build started **27 s later** ("Started by GitHub push"); build #21 (merge of PR #12) ran all 11 stages green in **6 min 32 s**, including the Groq canary evaluation paced for the free tier; new version live on refresh |
 | Eval gate | 21 cases (rule engine, build time): recall **1.00**, false-positive rate **0.00**. The gate *failed* (recall 0.67) when new bug cases were added before their rules existed. |
-| Canary eval | the benchmark against the live canary pod, Groq + rules, paced at ~5 calls/min. Build #21: **21/21 answered by Groq**, recall **1.00**, FP **0.00**, mean latency 969 ms |
-| Missing secret stopped | build #20 ran before the Groq key was in Vault: Deploy canary failed, no canary was created, the old version kept serving |
+| Canary eval | the benchmark against the live canary pod with the LLM + rules. Build #21 (Groq): **21/21 answered by the LLM**, recall **1.00**, FP **0.00**, mean latency 969 ms |
+| Missing secret stopped | build #20 ran before the LLM key was in Vault: Deploy canary failed, no canary was created, the old version kept serving |
 | Broken change stopped | build #18 (a merge that broke the test setup) failed at Unit tests; nothing was published or deployed |
 | Zero-downtime rollout | 185 health probes during the v10 → v11 rollout, **0 failures** |
 | HPA | ~240 req/s load (rules-only requests, so the LLM quota isn't touched) → **2 → 5 pods in ~30 s**, about 43k requests, 0 failures; scales back after the cool-down |
@@ -226,8 +228,8 @@ A review never fails because of the LLM. Each result says who answered (`model`,
 ## Security notes
 - **Vault** keeps its data in a volume; `vault-init` unseals it on start and recreates a **read-only** token (policy `jenkins-dockerhub-read`). The unseal key sits in a Docker volume, which is acceptable for a local demo only; use auto-unseal/KMS in production.
 - **Docker Hub:** an access token (not the password), read from Vault at push time and used with a per-build `DOCKER_CONFIG` that is deleted afterwards.
-- **Groq API key:** stored in Vault (`secret/groq`). The deploy stages read it, and Ansible writes the Kubernetes Secret `reviewops-llm` (`no_log`). The pods read it from there. It is never in git, the image or the build log (Jenkins masks it). A hash of it on the pod template makes a rotated key roll the pods.
-- **Data leaving the cluster:** with the Groq backend, reviewed diffs are sent to Groq's API. Use `LLM_BACKEND=fake` or `ollama` for code that must stay local.
+- **LLM API key:** stored in Vault (`secret/openrouter`). The deploy stages read it, and Ansible writes the Kubernetes Secret `reviewops-llm` (`no_log`). The pods read it from there. It is never in git, the image or the build log (Jenkins masks it). A hash of it on the pod template makes a rotated key roll the pods.
+- **Data leaving the cluster:** with a hosted backend, reviewed diffs are sent to OpenRouter (and the model provider it routes to). Use `LLM_BACKEND=fake` or `ollama` for code that must stay local.
 - **Kubernetes:** the kubeconfig is a Jenkins secret-file credential and is never committed.
 - **Local-only shortcuts:** Jenkins runs as root with the Docker socket mounted.
 
@@ -243,9 +245,9 @@ A review never fails because of the LLM. Each result says who answered (`model`,
 | Elastic image pull `short read: unexpected EOF` | Intermittent registry problem; delete the pod to retry |
 | Ansible ignores `ansible.cfg` on the Windows mount | Pass `-i inventory/hosts.ini` and `ANSIBLE_ROLES_PATH=roles` |
 | `pydantic-core` build error locally | Use Python 3.12/3.13 wheels: recreate `.venv` |
-| Build fails in **Deploy canary**: secret `secret/groq` not found / "GROQ_API_KEY is empty" | Store the key: `docker compose exec vault sh /scripts/set-groq.sh` |
-| Reviews show `llm_status: fallback` / "Groq rate limit" | Free-tier quota used up (100 requests/day). Reviews keep working on the rules; Groq is retried after the circuit breaker's pause |
+| Build fails in **Deploy canary**: secret `secret/openrouter` not found / "LLM_API_KEY is empty" | Store the key: `docker compose exec vault sh /scripts/set-openrouter.sh` |
+| Reviews show `llm_status: fallback` / "OpenRouter: out of credits" or "rate limit" | Credit used up or the key expired: add credit or create a new key, then store it again in Vault and redeploy. Reviews keep working on the rules meanwhile |
 
 ## Team
-- **P1 (`Aishrma`):** app, Docker, Jenkins CI, Vault, Semgrep/Trivy, benchmark, Jenkins ↔ Kubernetes integration, ELK end-to-end fixes and dashboard, Groq hardening (fallback, rate limits, Vault → Kubernetes Secret) and the LLM evaluation.
+- **P1 (`Aishrma`):** app, Docker, Jenkins CI, Vault, Semgrep/Trivy, benchmark, Jenkins ↔ Kubernetes integration, ELK end-to-end fixes and dashboard, hosted-LLM hardening (fallback, rate limits, Vault → Kubernetes Secret), the move to OpenRouter and the LLM evaluation.
 - **P2 (`GautamKappagal`):** Kubernetes deployment and Ansible `app_deploy` role, canary/promote/discard, HPA, ELK manifests and `elk` role, local-LLM testing and the Groq backend.

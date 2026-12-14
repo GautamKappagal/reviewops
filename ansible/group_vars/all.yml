@@ -7,13 +7,16 @@ replicas: 2
 hpa_min: 2
 hpa_max: 5
 hpa_cpu_target: 60
-# Reviewer backend: groq (hosted LLM, with the rule engine always running and as fallback),
-# fake (rule engine only) or ollama (local LLM). See docs/LLM_EVAL.md.
-llm_backend: groq
-groq_model: openai/gpt-oss-120b
-groq_max_calls_per_min: 5          # per pod; keeps bursts inside the free tier (8k tokens/min, 100 requests/day)
-# The key comes from Vault: Jenkins reads secret/groq and exports GROQ_API_KEY for this play only.
-groq_api_key: "{{ lookup('ansible.builtin.env', 'GROQ_API_KEY') }}"
+# Reviewer backend: openrouter (hosted LLM, with the rule engine always running and as fallback),
+# groq (free tier, used before), fake (rule engine only) or ollama (local LLM). See docs/LLM_EVAL.md.
+llm_backend: openrouter
+llm_hosted_backends: [openrouter, groq]     # backends that need an API key
+llm_model: openai/gpt-oss-120b
+llm_max_calls_per_min: 30          # per pod; bounds the cost if something floods /review
+# The key comes from Vault: Jenkins reads secret/openrouter and exports LLM_API_KEY for this play only.
+# The pods get it as <BACKEND>_API_KEY (OPENROUTER_API_KEY).
+llm_api_key: "{{ lookup('ansible.builtin.env', 'LLM_API_KEY') }}"
+llm_env_prefix: "{{ llm_backend | upper }}"
 llm_secret_name: reviewops-llm
 prompt_version: v1
 # Docker Desktop Kubernetes publishes LoadBalancer ports on localhost (NodePorts are not reachable

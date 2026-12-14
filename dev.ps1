@@ -9,7 +9,7 @@ switch ($Task) {
     'test'  { Push-Location app; try { & $py -m pytest -q } finally { Pop-Location } }
     'bench' { $env:PYTHONPATH = 'app'; & $py benchmark/run_benchmark.py }
     # LLM + rules on the main set and the held-out set (docs/LLM_EVAL.md). Settings come from the
-    # environment, else from .env (LLM_BACKEND=groq + GROQ_API_KEY uses ~29 Groq requests).
+    # environment, else from .env (LLM_BACKEND=openrouter + OPENROUTER_API_KEY: 29 requests, about one cent).
     'bench-llm' {
         if (Test-Path .env) {
             Get-Content .env | Where-Object { $_ -match '^\s*([A-Z_]+)=(.*)$' } | ForEach-Object {

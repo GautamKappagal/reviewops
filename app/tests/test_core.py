@@ -10,7 +10,8 @@ from reviewops.ui import render_index
 
 # Keyword arguments, so adding a setting can't silently shift the others (positional args broke build #18).
 SETTINGS = Settings(app_version="test", prompt_version="v1", llm_backend="fake", ollama_url="http://x",
-                    ollama_model="m", groq_api_key="", groq_model="test-model", groq_max_calls_per_min=5,
+                    ollama_model="m", openrouter_api_key="", openrouter_model="test-model",
+                    openrouter_max_calls_per_min=5, groq_api_key="", groq_model="test-model", groq_max_calls_per_min=5,
                     max_history=5)
 
 SECRET_DIFF = """diff --git a/app/db.py b/app/db.py
@@ -145,6 +146,7 @@ class StoreAndUiTests(unittest.TestCase):
         page = render_index(SETTINGS, [], engine="groq:openai/gpt-oss-120b")
         self.assertIn("Groq LLM + rule engine", page)
         self.assertIn("openai/gpt-oss-120b", page)
+        self.assertIn("OpenRouter LLM + rule engine", render_index(SETTINGS, [], engine="openrouter:openai/gpt-oss-120b"))
         self.assertIn("Rule engine only", render_index(SETTINGS, [], engine="fake-llm"))
 
     def test_ui_lists_findings_and_marks_fallback(self):

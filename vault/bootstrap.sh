@@ -42,9 +42,9 @@ if vault kv get secret/dockerhub >/dev/null 2>&1; then
 else
   echo "vault-init: secret/dockerhub missing -> run: docker compose exec vault sh /scripts/set-dockerhub.sh"
 fi
-if vault kv get secret/groq >/dev/null 2>&1; then
-  echo "vault-init: secret/groq present"
+if vault kv get secret/openrouter >/dev/null 2>&1; then
+  echo "vault-init: secret/openrouter present"
 else
-  echo "vault-init: secret/groq missing -> run: docker compose exec vault sh /scripts/set-groq.sh"
+  echo "vault-init: secret/openrouter missing -> run: docker compose exec vault sh /scripts/set-openrouter.sh"
 fi
 echo "vault-init: ready"

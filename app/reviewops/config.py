@@ -7,9 +7,12 @@ from dataclasses import dataclass
 class Settings:
     app_version: str
     prompt_version: str
-    llm_backend: str      # "fake" (rule engine, default), "ollama" or "groq"
+    llm_backend: str      # "fake" (rule engine, default), "openrouter" (deployed), "groq" or "ollama"
     ollama_url: str
     ollama_model: str
+    openrouter_api_key: str
+    openrouter_model: str
+    openrouter_max_calls_per_min: int   # per-process budget: bounds cost if something floods /review
     groq_api_key: str
     groq_model: str
     groq_max_calls_per_min: int   # per-process budget that protects the free-tier quota
@@ -23,6 +26,9 @@ def get_settings() -> Settings:
         llm_backend=os.getenv("LLM_BACKEND", "fake").lower(),
         ollama_url=os.getenv("OLLAMA_URL", "http://localhost:11434"),
         ollama_model=os.getenv("OLLAMA_MODEL", "llama3.2:1b"),
+        openrouter_api_key=os.getenv("OPENROUTER_API_KEY", ""),
+        openrouter_model=os.getenv("OPENROUTER_MODEL", "openai/gpt-oss-120b"),
+        openrouter_max_calls_per_min=int(os.getenv("OPENROUTER_MAX_CALLS_PER_MIN", "30")),
         groq_api_key=os.getenv("GROQ_API_KEY", ""),
         groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
         groq_max_calls_per_min=int(os.getenv("GROQ_MAX_CALLS_PER_MIN", "5")),
