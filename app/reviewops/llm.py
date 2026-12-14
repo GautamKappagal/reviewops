@@ -96,8 +96,63 @@ class OllamaLLM:
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:
             return json.loads(resp.read().decode())["response"]
 
+class GroqLLM:
+    """Hosted LLM backend using Groq's OpenAI-compatible API."""
+
+    def __init__(self, api_key: str, model: str, timeout: int = 90):
+        self.api_key = api_key
+        self.model = model
+        self.timeout = timeout
+        self.url = "https://api.groq.com/openai/v1/chat/completions"
+        self.name = f"groq:{model}"
+
+    def complete(self, prompt: str, diff: str) -> str:
+        if not self.api_key:
+            raise RuntimeError("GROQ_API_KEY is not configured")
+
+        payload = json.dumps({
+            "model": self.model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a security code reviewer. "
+                        "Review the supplied diff and return ONLY valid JSON "
+                        "with this structure: "
+                        '{"summary": "string", "comments": ['
+                        '{"file": "string", "line": 1, '
+                        '"severity": "low|medium|high|critical", '
+                        '"rule": "string", "message": "string"}]}'
+                        " Only report issues supported by the code. "
+                        "Do not invent findings."
+                    )
+                },
+                {"role": "user", "content": prompt}
+            ],
+            "temperature": 0,
+            "response_format": {"type": "json_object"}
+        }).encode()
+
+        req = urllib.request.Request(
+            self.url,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+                "User-Agent": "ReviewOps/1.0"
+            }
+        )
+
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            result = json.loads(resp.read().decode())
+
+        return result["choices"][0]["message"]["content"]
 
 def get_llm(settings: Settings) -> LLMClient:
     if settings.llm_backend == "ollama":
         return OllamaLLM(settings.ollama_url, settings.ollama_model)
+
+    if settings.llm_backend == "groq":
+        return GroqLLM(settings.groq_api_key, settings.groq_model)
+
     return FakeLLM()
