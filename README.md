@@ -32,7 +32,7 @@ flowchart LR
 | Automated tests | `pytest` unit and API tests, plus the **eval gate**: recall ≥ 0.8 and false-positive rate ≤ 0.2 on 21 seeded-bug and clean diffs |
 | Containerization | Multi-stage `app/Dockerfile` (`unit-test`, `eval-gate`, `runtime`); Docker Compose runs Jenkins, Vault and the app |
 | Push to Docker Hub | `aishdocked/reviewops:<build>` and `:latest`. Credentials come from **Vault**, never stored in Jenkins. |
-| Configuration management | Ansible playbooks and **roles**: `app_deploy` (namespace, Deployment, Service, HPA, canary/promote/discard), `k8s_cluster` (metrics-server), `elk` (ELK stack + dashboard import) |
+| Configuration management | Ansible playbooks and **roles**: `app_deploy` (namespace, Deployment, Service, HPA, canary/promote/discard), `k8s_cluster` (metrics-server), `elk` (ELK stack + dashboard import), plus platform roles `docker`, `jenkins`, `vault` (below) |
 | Orchestration and scaling | Kubernetes (Docker Desktop), **HPA** with 2–5 replicas at a 60% CPU target |
 | Live patching | Rolling update with `maxUnavailable: 0` plus readiness probes: **0 failed requests** during a rollout |
 | Monitoring and logging | App emits structured JSON logs → Filebeat → Logstash → Elasticsearch → **Kibana dashboard** (stored as code) |
@@ -72,8 +72,8 @@ reviewops/
 ├── jenkins/                    Jenkins image: docker CLI + buildx, Ansible + kubernetes.core, kubectl, plugins
 ├── ansible/
 │   ├── deploy.yml              -e deploy_mode=stable|canary|promote|discard
-│   ├── site.yml                platform roles (k8s_cluster; elk with --tags elk)
-│   └── roles/                  app_deploy, k8s_cluster, elk (+ docker, jenkins, vault placeholders)
+│   ├── site.yml                platform roles: docker, k8s_cluster, jenkins, vault (+ elk with --tags elk)
+│   └── roles/                  app_deploy, k8s_cluster, elk, docker, jenkins, vault
 ├── elk/
 │   ├── k8s/elk-stack.yaml      Elasticsearch, Logstash, Kibana, Filebeat DaemonSet
 │   └── kibana/reviewops-dashboard.ndjson   dashboard as code
@@ -120,6 +120,29 @@ Try a review:
 curl -s localhost:30080/review -H 'Content-Type: application/json' \
   -d '{"repo":"demo/app","pr_number":1,"diff":"@@ -1,1 +1,2 @@\n x = 1\n+API_KEY = \"abcd1234\"\n"}'
 ```
+
+## Ansible roles
+| Role | Playbook | What it does |
+|---|---|---|
+| `app_deploy` | `deploy.yml` (every build) | Namespace, Deployment, Service, HPA; `deploy_mode` = stable, canary, promote or discard |
+| `k8s_cluster` | `site.yml` (every build) | Checks the cluster; installs metrics-server (needed by the HPA) and waits for it |
+| `elk` | `site.yml --tags elk` | Applies the ELK stack and imports the Kibana dashboard with a one-shot Job |
+| `docker` | `site.yml` | Checks the Docker Engine version and that the networks (`reviewops_default`, `kind`), volumes and platform containers exist |
+| `jenkins` | `site.yml` | Checks Jenkins answers, the plugins from `jenkins/plugins.txt` and the credential ids the `Jenkinsfile` uses are present (ids only, never secrets), and the pipeline's tools are installed |
+| `vault` | `site.yml` | Through Vault's API: unseals if needed, ensures KV v2 at `secret/`, rewrites the policy if it drifted from `vault/jenkins-dockerhub-read.hcl`, checks Jenkins' token can read `secret/data/dockerhub` **and nothing else**, and checks the secret exists (metadata only). Root-token tasks use `no_log`. |
+
+All roles are idempotent: a second run reports `changed=0`.
+
+### Running Ansible by hand
+Ansible runs inside the Jenkins container (it has Ansible, the Docker socket and the cluster network).
+Ansible ignores `ansible.cfg` on the world-writable Windows mount, so pass the inventory and roles path:
+```bash
+# kubeconfig with server https://desktop-control-plane:6443 copied to /tmp/kc in the container (needed by k8s_cluster and elk)
+docker compose exec -e KUBECONFIG=/tmp/kc -e ANSIBLE_ROLES_PATH=roles -w /workspace/reviewops/ansible jenkins \
+  ansible-playbook -i inventory/hosts.ini site.yml                   # docker, k8s_cluster, jenkins, vault
+#   ... site.yml --tags vault    one role        ... site.yml --tags elk    ELK + dashboard
+```
+In Git Bash, prefix `docker compose exec` with `MSYS_NO_PATHCONV=1`.
 
 ## Verified results
 | Check | Result |

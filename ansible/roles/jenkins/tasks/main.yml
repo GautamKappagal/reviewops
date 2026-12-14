@@ -1,5 +1,76 @@
 ---
-# TODO: implement the 'jenkins' role.
-- name: Placeholder for the jenkins role
+# Checks that the Jenkins controller can run the ReviewOps pipeline: it is up, has the plugins from
+# jenkins/plugins.txt, the credentials the Jenkinsfile expects, and the tools the stages call.
+- name: Check this runs inside the Jenkins container
+  ansible.builtin.stat:
+    path: "{{ jenkins_home }}/config.xml"
+  register: jenkins_config
+
+- name: Stop if Jenkins' home directory is not here
+  ansible.builtin.assert:
+    that: jenkins_config.stat.exists
+    fail_msg: "{{ jenkins_home }} not found: run this role inside the Jenkins container (see README)"
+    quiet: true
+
+- name: Wait for Jenkins to answer
+  ansible.builtin.uri:
+    url: "{{ jenkins_url }}/login"
+    status_code: 200
+  register: jenkins_login
+  retries: 30
+  delay: 5
+  until: jenkins_login.status == 200
+
+- name: Read the required plugins (jenkins/plugins.txt, version pins dropped)
+  ansible.builtin.set_fact:
+    jenkins_required_plugins: >-
+      {{ lookup('file', jenkins_plugins_file).splitlines()
+         | map('regex_replace', '#.*$', '') | map('trim') | reject('equalto', '')
+         | map('regex_replace', ':.*$', '') | list }}
+
+- name: Look for each plugin in Jenkins' plugin directory
+  ansible.builtin.stat:
+    path: "{{ jenkins_home }}/plugins/{{ item }}.jpi"
+  loop: "{{ jenkins_required_plugins }}"
+  register: jenkins_plugin_files
+
+- name: Check the required plugins are installed
+  ansible.builtin.assert:
+    that: item.stat.exists
+    fail_msg: "Plugin {{ item.item }} is missing: rebuild the image (docker compose up -d --build jenkins)"
+    quiet: true
+  loop: "{{ jenkins_plugin_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Read the credential ids
+  ansible.builtin.slurp:
+    src: "{{ jenkins_home }}/credentials.xml"
+  register: jenkins_credentials_xml
+  no_log: true   # the file holds encrypted secrets; only the ids are kept
+
+- name: Keep only the credential ids
+  ansible.builtin.set_fact:
+    jenkins_credential_ids: "{{ jenkins_credentials_xml.content | b64decode | regex_findall('<id>([^<]+)</id>') }}"
+
+- name: Check the credentials the Jenkinsfile uses exist
+  ansible.builtin.assert:
+    that: item in jenkins_credential_ids
+    fail_msg: "Jenkins credential '{{ item }}' is missing (Manage Jenkins -> Credentials, see README)"
+    quiet: true
+  loop: "{{ jenkins_required_credentials }}"
+
+- name: Check the pipeline tools are installed
+  ansible.builtin.command: "which {{ item }}"
+  loop: "{{ jenkins_required_tools }}"
+  changed_when: false
+
+- name: Check docker buildx (needed for multi-stage builds)
+  ansible.builtin.command: docker buildx version
+  changed_when: false
+
+- name: Summary
   ansible.builtin.debug:
-    msg: "Role 'jenkins' is not implemented yet."
+    msg: >-
+      Jenkins is up; {{ jenkins_required_plugins | length }} plugins, credentials
+      {{ jenkins_required_credentials | join(', ') }} and tools {{ jenkins_required_tools | join(', ') }} present.

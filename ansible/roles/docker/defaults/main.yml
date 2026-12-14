@@ -1,0 +1,13 @@
+---
+docker_min_version: "24.0"
+# Created by `docker compose up` (reviewops_default) and by Docker Desktop's Kubernetes (kind).
+docker_required_networks:
+  - "{{ compose_project }}_default"
+  - kind
+docker_required_volumes:
+  - "{{ compose_project }}_jenkins_home"
+  - "{{ compose_project }}_vault_data"
+  - "{{ compose_project }}_vault_keys"
+docker_required_containers:
+  - "{{ compose_project }}-jenkins-1"
+  - "{{ compose_project }}-vault-1"

@@ -51,7 +51,7 @@ Kibana → Dashboards → **ReviewOps - review activity**: reviews over time, ve
 Point out that the reviews from steps 1 and 6 appear, tagged with the app version that served them.
 
 ## 8. Ansible roles (30 s) — *advanced*
-`ansible/roles/`: `app_deploy` (stable/canary/promote/discard), `k8s_cluster` (metrics-server), `elk` (stack + dashboard import). All are idempotent, and the pipeline runs them on every build.
+`ansible/roles/`: `app_deploy` (stable/canary/promote/discard) and `k8s_cluster` (metrics-server) run on every build; `elk` deploys logging + the dashboard; `docker`, `jenkins`, `vault` check and repair the platform (e.g. the Vault role confirms Jenkins' token can read only the Docker Hub secret). Run `site.yml` once to show all roles passing with `changed=0`.
 
 ---
 
