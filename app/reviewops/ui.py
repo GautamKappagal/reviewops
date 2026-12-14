@@ -1,4 +1,5 @@
 """Minimal server-rendered status page (no template engine needed)."""
+import socket
 from html import escape
 
 from .config import Settings
@@ -40,4 +41,6 @@ def render_index(settings: Settings, reviews: list) -> str:
 <h2>Recent reviews</h2>
 <table><tr><th>Time (UTC)</th><th>PR</th><th>Verdict</th><th>Comments</th><th>Summary</th><th>Prompt</th></tr>
 {body}
-</table></body></html>"""
+</table>
+<p style='color:#666;font-size:13px'>Served by pod <code>{escape(socket.gethostname())}</code> &middot; refresh to see the load balancer pick another replica.</p>
+</body></html>"""
