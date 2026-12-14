@@ -7,11 +7,12 @@ from dataclasses import dataclass
 class Settings:
     app_version: str
     prompt_version: str
-    llm_backend: str      # "fake" (deterministic, default) or "ollama"
+    llm_backend: str      # "fake" (rule engine, default), "ollama" or "groq"
     ollama_url: str
     ollama_model: str
     groq_api_key: str
     groq_model: str
+    groq_max_calls_per_min: int   # per-process budget that protects the free-tier quota
     max_history: int
 
 
@@ -24,5 +25,6 @@ def get_settings() -> Settings:
         ollama_model=os.getenv("OLLAMA_MODEL", "llama3.2:1b"),
         groq_api_key=os.getenv("GROQ_API_KEY", ""),
         groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+        groq_max_calls_per_min=int(os.getenv("GROQ_MAX_CALLS_PER_MIN", "5")),
         max_history=int(os.getenv("MAX_HISTORY", "50")),
     )

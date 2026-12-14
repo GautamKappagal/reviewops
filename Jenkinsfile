@@ -90,12 +90,19 @@ pipeline {
       }
     }
 
+    // The deploy stages also read the Groq API key from Vault (secret/groq). Ansible turns it into the
+    // Kubernetes Secret reviewops-llm; Jenkins masks the value in the console log.
     stage('Deploy canary') {   // one pod of the new image behind its own Service
       when { expression { params.DEPLOY } }
       steps {
-        withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
-          dir('ansible') {
-            sh 'ansible-playbook -i inventory/hosts.ini deploy.yml -e deploy_mode=canary -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG"'
+        withVault(configuration: [vaultUrl: env.VAULT_ADDR, vaultCredentialId: 'vault-jenkins-token',
+                                  engineVersion: 2],
+                  vaultSecrets: [[path: 'secret/groq', engineVersion: 2, secretValues: [
+                      [envVar: 'GROQ_API_KEY', vaultKey: 'api_key']]]]) {
+          withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+            dir('ansible') {
+              sh 'ansible-playbook -i inventory/hosts.ini deploy.yml -e deploy_mode=canary -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG"'
+            }
           }
         }
       }
@@ -111,7 +118,9 @@ pipeline {
             trap 'kill $PF 2>/dev/null' EXIT
             for i in $(seq 1 30); do curl -sf http://127.0.0.1:18000/health && break; sleep 1; done
             echo; curl -s http://127.0.0.1:18000/version; echo
-            python3 benchmark/run_benchmark.py --url http://127.0.0.1:18000
+            # --delay auto paces the cases (~5/min) when the canary runs an LLM, so the scores measure
+            # the model rather than the rate limiter; the summary says how many answers came from it.
+            python3 benchmark/run_benchmark.py --url http://127.0.0.1:18000 --delay auto
           '''
         }
       }
@@ -120,10 +129,17 @@ pipeline {
     stage('Promote') {   // zero-downtime rolling update of the stable Deployment, then remove the canary
       when { expression { params.DEPLOY } }
       steps {
-        withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
-          dir('ansible') {
-            sh 'ansible-playbook -i inventory/hosts.ini deploy.yml -e deploy_mode=promote -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG"'
+        withVault(configuration: [vaultUrl: env.VAULT_ADDR, vaultCredentialId: 'vault-jenkins-token',
+                                  engineVersion: 2],
+                  vaultSecrets: [[path: 'secret/groq', engineVersion: 2, secretValues: [
+                      [envVar: 'GROQ_API_KEY', vaultKey: 'api_key']]]]) {
+          withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
+            dir('ansible') {
+              sh 'ansible-playbook -i inventory/hosts.ini deploy.yml -e deploy_mode=promote -e image_repo="$IMAGE_REPO" -e image_tag="$IMAGE_TAG"'
+            }
           }
+        }
+        withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
           sh 'kubectl -n reviewops get deploy,hpa,svc,pods -o wide'
         }
       }

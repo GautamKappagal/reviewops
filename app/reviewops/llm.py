@@ -1,8 +1,18 @@
-"""LLM backends. Both return a JSON string: {"summary": str, "comments": [..]}."""
+"""Reviewer backends. Each returns a JSON string: {"summary": str, "comments": [..]}.
+
+  fake    deterministic rule engine (FakeLLM): CI, tests, and the fallback for the others
+  ollama  local LLM through Ollama
+  groq    hosted LLM through Groq's OpenAI-compatible API (the deployed backend)
+
+A backend that cannot answer raises LLMUnavailable; reviewer.run_review then falls back to the rules.
+"""
 import json
 import re
+import threading
+import time
+import urllib.error
 import urllib.request
-from typing import Protocol
+from typing import Optional, Protocol
 
 from .config import Settings
 from .diffutil import added_lines
@@ -44,6 +54,26 @@ COMMENT_PREFIXES = ("#", "//", "--", "/*")
 
 def is_comment(text: str) -> bool:
     return text.lstrip().startswith(COMMENT_PREFIXES)
+
+
+class LLMUnavailable(RuntimeError):
+    """The LLM could not answer (no key, rate limit, network error, unusable reply)."""
+
+
+_DURATION = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+_UNITS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def parse_duration(text: Optional[str]) -> Optional[float]:
+    """Seconds from a Retry-After value ("12") or a Groq reset header ("46.087s", "7h26m24s", "250ms")."""
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    parts = _DURATION.findall(text)
+    return sum(float(value) * _UNITS[unit] for value, unit in parts) if parts else None
 
 
 class LLMClient(Protocol):
@@ -98,18 +128,54 @@ class OllamaLLM:
 
 
 class GroqLLM:
-    """Hosted LLM backend using Groq's OpenAI-compatible API."""
+    """Hosted LLM backend using Groq's OpenAI-compatible API.
 
-    def __init__(self, api_key: str, model: str, timeout: int = 90):
+    The free tier is small (for openai/gpt-oss-120b: 100 requests/day, 8,000 tokens/minute), so:
+      - a per-process budget (max_calls_per_min) stops bursts such as a load test from using up the quota;
+      - HTTP 429 with a short wait is retried; a long wait (daily limit) opens a circuit breaker so
+        later requests go straight to the rule engine instead of hitting Groq again;
+      - every failure is raised as LLMUnavailable, so the review falls back to the rules.
+    """
+
+    URL = "https://api.groq.com/openai/v1/chat/completions"
+    MAX_CIRCUIT_SECONDS = 900   # re-probe Groq at least every 15 minutes
+
+    def __init__(self, api_key: str, model: str, timeout: int = 60, max_calls_per_min: int = 5,
+                 max_retry_wait: float = 30.0, retries: int = 2, opener=None, sleep=time.sleep,
+                 clock=time.monotonic):
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
-        self.url = "https://api.groq.com/openai/v1/chat/completions"
+        self.url = self.URL
         self.name = f"groq:{model}"
+        self.max_calls_per_min = max_calls_per_min
+        self.max_retry_wait = max_retry_wait
+        self.retries = retries
+        self._open = opener or urllib.request.urlopen
+        self._sleep = sleep
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._recent_calls = []      # monotonic timestamps of calls in the last 60 s
+        self._open_until = 0.0       # circuit breaker: no Groq calls before this time
+
+    def _take_budget(self) -> None:
+        with self._lock:
+            now = self._clock()
+            if now < self._open_until:
+                raise LLMUnavailable(f"Groq paused for {self._open_until - now:.0f}s after a rate limit")
+            self._recent_calls = [t for t in self._recent_calls if now - t < 60]
+            if len(self._recent_calls) >= self.max_calls_per_min:
+                raise LLMUnavailable(f"local budget of {self.max_calls_per_min} Groq calls/minute reached")
+            self._recent_calls.append(now)
+
+    def _pause(self, seconds: float) -> None:
+        with self._lock:
+            self._open_until = max(self._open_until, self._clock() + min(seconds, self.MAX_CIRCUIT_SECONDS))
 
     def complete(self, prompt: str, diff: str) -> str:
         if not self.api_key:
-            raise RuntimeError("GROQ_API_KEY is not configured")
+            raise LLMUnavailable("GROQ_API_KEY is not configured")
+        self._take_budget()
 
         system_prompt = """
             You are an experienced security-focused code reviewer.
@@ -209,16 +275,37 @@ class GroqLLM:
             }
         )
 
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            result = json.loads(resp.read().decode())
+        for attempt in range(self.retries + 1):
+            try:
+                with self._open(req, timeout=self.timeout) as resp:
+                    result = json.loads(resp.read().decode())
+                return result["choices"][0]["message"]["content"]
+            except urllib.error.HTTPError as err:
+                if err.code == 429:
+                    wait = (parse_duration(err.headers.get("retry-after"))
+                            or parse_duration(err.headers.get("x-ratelimit-reset-tokens")) or 5.0)
+                    if wait <= self.max_retry_wait and attempt < self.retries:
+                        self._sleep(wait)          # per-minute token limit: wait it out and retry
+                        continue
+                    self._pause(wait)              # daily limit or repeated 429: stop calling Groq for now
+                    raise LLMUnavailable(f"Groq rate limit (retry in {wait:.0f}s)") from err
+                if err.code >= 500 and attempt < self.retries:
+                    self._sleep(2.0)
+                    continue
+                raise LLMUnavailable(f"Groq returned HTTP {err.code}") from err
+            except (urllib.error.URLError, TimeoutError, OSError) as err:
+                raise LLMUnavailable(f"Groq unreachable ({err.__class__.__name__})") from err
+            except (KeyError, IndexError, TypeError, ValueError) as err:
+                raise LLMUnavailable("unexpected response from Groq") from err
+        raise LLMUnavailable("Groq did not answer after retries")
 
-        return result["choices"][0]["message"]["content"]
 
 def get_llm(settings: Settings) -> LLMClient:
     if settings.llm_backend == "ollama":
         return OllamaLLM(settings.ollama_url, settings.ollama_model)
 
     if settings.llm_backend == "groq":
-        return GroqLLM(settings.groq_api_key, settings.groq_model)
+        return GroqLLM(settings.groq_api_key, settings.groq_model,
+                       max_calls_per_min=settings.groq_max_calls_per_min)
 
     return FakeLLM()

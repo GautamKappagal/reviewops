@@ -1,0 +1,10 @@
+diff --git a/app/greet.py b/app/greet.py
+--- a/app/greet.py
++++ b/app/greet.py
+@@ -1,3 +1,7 @@
+ from flask import request
+ 
++@app.route("/hello")
++def hello():
++    name = request.args.get("name", "")
++    return f"<h1>Hello {name}</h1>"

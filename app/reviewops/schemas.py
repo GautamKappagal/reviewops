@@ -20,3 +20,5 @@ class ReviewRequest(BaseModel):
     pr_number: Optional[int] = None
     diff: str = Field(min_length=1)
     findings: List[Finding] = Field(default_factory=list)
+    # "auto": the configured backend (with rule fallback); "rules": rule engine only (fast, no LLM quota)
+    mode: Literal["auto", "rules"] = "auto"

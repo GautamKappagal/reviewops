@@ -1,0 +1,11 @@
+{
+  "_about": "Held-out cases: bug classes the rule engine has no rule for. Not part of the build-time eval gate; used to measure what the LLM adds (docs/LLM_EVAL.md).",
+  "h01_path_traversal":    {"bug": true},
+  "h02_ssrf":              {"bug": true},
+  "h03_xss":               {"bug": true},
+  "h04_missing_authz":     {"bug": true},
+  "h05_jwt_no_verify":     {"bug": true},
+  "h06_open_redirect":     {"bug": true},
+  "hc01_safe_download":    {"bug": false},
+  "hc02_escaped_greeting": {"bug": false}
+}

@@ -24,6 +24,9 @@ spec:
       labels:
         app: {{ app_name }}
         track: {{ track }}
+      annotations:
+        # a changed key (rotation) changes this hash, so the pods restart and pick it up
+        checksum/llm-secret: "{{ (groq_api_key | default('')) | hash('sha256') }}"
     spec:
       containers:
         - name: reviewer
@@ -42,6 +45,16 @@ spec:
               value: "{{ ollama_url }}"
             - name: OLLAMA_MODEL
               value: "{{ ollama_model }}"
+            - name: GROQ_MODEL
+              value: "{{ groq_model }}"
+            - name: GROQ_MAX_CALLS_PER_MIN
+              value: "{{ groq_max_calls_per_min }}"
+            - name: GROQ_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ llm_secret_name }}
+                  key: GROQ_API_KEY
+                  optional: true   # without it the app runs on the rule engine (llm_status=fallback)
           readinessProbe:
             httpGet:
               path: /health

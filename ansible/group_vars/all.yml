@@ -7,7 +7,14 @@ replicas: 2
 hpa_min: 2
 hpa_max: 5
 hpa_cpu_target: 60
-llm_backend: fake
+# Reviewer backend: groq (hosted LLM, with the rule engine always running and as fallback),
+# fake (rule engine only) or ollama (local LLM). See docs/LLM_EVAL.md.
+llm_backend: groq
+groq_model: openai/gpt-oss-120b
+groq_max_calls_per_min: 5          # per pod; keeps bursts inside the free tier (8k tokens/min, 100 requests/day)
+# The key comes from Vault: Jenkins reads secret/groq and exports GROQ_API_KEY for this play only.
+groq_api_key: "{{ lookup('ansible.builtin.env', 'GROQ_API_KEY') }}"
+llm_secret_name: reviewops-llm
 prompt_version: v1
 # Docker Desktop Kubernetes publishes LoadBalancer ports on localhost (NodePorts are not reachable
 # from Windows), so the app is at http://localhost:30080. Use NodePort + node_port on other clusters.

@@ -41,6 +41,7 @@ def review(req: ReviewRequest):
         review_id=result["review_id"], repo=result["repo"], pr_number=result["pr_number"],
         verdict=result["verdict"], comment_count=len(result["comments"]),
         latency_ms=result["latency_ms"], model=result["model"],
+        llm_backend=result["llm_backend"], llm_status=result["llm_status"], llm_error=result["llm_error"],
         prompt_version=result["prompt_version"], app_version=result["app_version"],
     )
     return result

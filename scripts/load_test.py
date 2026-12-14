@@ -3,6 +3,8 @@
 
   python scripts/load_test.py <review-url> <seconds> <threads>
 
+Requests use mode "rules" (rule engine only), so the test never uses the Groq quota.
+
 From Windows the LoadBalancer path is the bottleneck (~12 req/s), so for a real scale-up run
 it from the Jenkins container, which is on the cluster network:
 
@@ -20,7 +22,9 @@ from concurrent.futures import ThreadPoolExecutor
 URL, SECONDS, WORKERS = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 DIFF = "@@ -1,1 +1,80 @@\n x = 1\n" + "".join(
     f"+value_{i} = transform(records[{i}], scale={i}) + offset_{i}\n" for i in range(80))
-BODY = json.dumps({"repo": "demo/load-test", "pr_number": 99, "diff": DIFF}).encode()
+# mode "rules": the load test exercises the CPU-bound path that the HPA scales on. It must not send
+# tens of thousands of requests to the hosted LLM (free tier: 100 requests/day).
+BODY = json.dumps({"repo": "demo/load-test", "pr_number": 99, "diff": DIFF, "mode": "rules"}).encode()
 
 
 def worker(deadline):

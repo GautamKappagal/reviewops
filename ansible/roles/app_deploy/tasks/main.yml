@@ -4,5 +4,9 @@
     state: present
     definition: "{{ lookup('ansible.builtin.template', 'namespace.yaml.j2') | from_yaml }}"
 
+- name: LLM API key Secret
+  ansible.builtin.include_tasks: llm_secret.yml
+  when: deploy_mode in ['stable', 'canary', 'promote']
+
 - name: Run the requested deploy mode
   ansible.builtin.include_tasks: "{{ deploy_mode }}.yml"
