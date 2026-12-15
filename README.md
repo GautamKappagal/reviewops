@@ -143,6 +143,30 @@ Invoke-RestMethod localhost:30080/review -Method Post -ContentType application/j
 ```
 Expected: `block`, `openrouter:openai/gpt-oss-120b`, `ok`, about 2000 ms. If OpenRouter is unreachable or the credit is used up, `llm_status` is `fallback` and the rules answer.
 
+### Try autoscaling and a zero-downtime rollout
+```powershell
+# Window 1: watch the HPA (2..5 replicas, 60% CPU target)
+kubectl -n reviewops get hpa -w
+# Window 2: ~330 req/s for 3 minutes from inside the Jenkins container (rules-only requests, no LLM cost)
+docker compose exec jenkins sh -c 'for i in 1 2 3 4; do python3 /workspace/reviewops/scripts/load_test.py http://desktop-control-plane:30080/review 180 16 & done; wait'
+```
+Expected: replicas go 2 → 5 within about 30 s and every client reports `failed=0`. About 5 minutes after the load stops, the HPA scales back to 2.
+
+```powershell
+# Window 1: probe the app every 0.3 s for 3 minutes
+$ok=0; $fail=0; $end=(Get-Date).AddMinutes(3)
+while ((Get-Date) -lt $end) { try { $null = Invoke-RestMethod http://localhost:30080/version -TimeoutSec 3; $ok++ } catch { $fail++ }; Start-Sleep -Milliseconds 300 }
+"TOTAL probes=$($ok+$fail) failures=$fail"
+# Window 2: replace the pods with a rolling update, the same mechanism the Promote stage uses
+kubectl -n reviewops rollout restart deployment/reviewops
+```
+Expected: `failures=0`.
+
+Then open Kibana (http://localhost:5601) → **Dashboards** → **ReviewOps - review activity**, set **Last 1 hour**, and you'll see the load-test reviews.
+
+### Stop and start again
+`docker compose stop` stops Jenkins and Vault but keeps their data; `docker compose up -d` brings them back, and `vault-init` unseals Vault. The app and ELK in Kubernetes stop and start with Docker Desktop. After a reboot, restart the ngrok tunnel for the webhook. **Don't** run `docker compose down -v`: it deletes the Jenkins and Vault volumes.
+
 ### Local development
 ```powershell
 ./dev.ps1 venv; ./dev.ps1 test      # unit + API tests (offline, rules backend)
@@ -215,14 +239,15 @@ A review never fails because of the LLM. Each result says who answered (`model`,
 ## Verified results
 | Check | Result |
 |---|---|
-| Webhook → full pipeline | `git push` → Jenkins build started **27 s later** ("Started by GitHub push"); build #21 (merge of PR #12) ran all 11 stages green in **6 min 32 s**, including the Groq canary evaluation paced for the free tier; new version live on refresh |
+| Webhook → full pipeline | PR #15 merged at 02:19:45 → build #24 started at 02:20:00, **15 s later** ("Started by GitHub push"), and ran all 11 stages green in **3 min 38 s** (the canary eval takes 1 min 48 s). The new version is live on refresh. On Groq's free-tier pacing the same pipeline took 6 min 32 s (build #21). |
 | Eval gate | 21 cases (rule engine, build time): recall **1.00**, false-positive rate **0.00**. The gate *failed* (recall 0.67) when new bug cases were added before their rules existed. |
-| Canary eval | the benchmark against the live canary pod with the LLM + rules. Build #21 (Groq): **21/21 answered by the LLM**, recall **1.00**, FP **0.00**, mean latency 969 ms |
+| Trivy | build #24: no fixable CRITICAL CVE (gate passed); 56 HIGH in the Debian base layer reported, 0 in the Python packages |
+| Canary eval | the benchmark against the live canary pod with the LLM + rules. Build #24 (OpenRouter): **21/21 answered by `openrouter:openai/gpt-oss-120b`**, recall **1.00**, FP **0.00**, mean latency 2.7 s. Build #21 (Groq): same scores, 969 ms |
 | Missing secret stopped | build #20 ran before the LLM key was in Vault: Deploy canary failed, no canary was created, the old version kept serving |
 | Broken change stopped | build #18 (a merge that broke the test setup) failed at Unit tests; nothing was published or deployed |
-| Zero-downtime rollout | 185 health probes during the v10 → v11 rollout, **0 failures** |
-| HPA | ~240 req/s load (rules-only requests, so the LLM quota isn't touched) → **2 → 5 pods in ~30 s**, about 43k requests, 0 failures; scales back after the cool-down |
-| ELK | every `/review` call is a document in `reviewops-YYYY.MM.DD` with verdict, latency, app/prompt version, repo, PR |
+| Zero-downtime rollout | 185 health probes during the v10 → v11 rollout, **0 failures**; on v24, **561 probes** over 3 min during a rolling restart, **0 failures** (rollout took 13 s; each new pod was ready before an old one stopped) |
+| HPA | ~330 req/s for 3 min (4 clients × ~83 req/s, rules-only requests so no LLM cost) → CPU 4% → ~500% of target, **2 → 4 → 5 pods in ~30 s**, **59,371 requests, 0 failures** (Kibana counts the same 59,371); back to 2 pods ~5 min after the load (stabilisation window) |
+| ELK | every `/review` call is a document in `reviewops-YYYY.MM.DD` with verdict, latency, app/prompt version, repo, PR, `llm_backend` and `llm_status`; the dashboard panel *who answered* splits LLM answers, fallbacks and rules-mode requests |
 | Self code review | the pipeline blocked its own change twice (a risky call named in a comment; shell variable references read as secrets), and both led to rule fixes plus new benchmark cases |
 
 ## Security notes
