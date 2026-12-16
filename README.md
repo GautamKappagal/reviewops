@@ -177,6 +177,7 @@ Then open Kibana (http://localhost:5601) → **Dashboards** → **ReviewOps - re
 | What | URL |
 |---|---|
 | ReviewOps (Kubernetes, LoadBalancer) | http://localhost:30080 |
+| ReviewOps API docs (Swagger UI) | http://localhost:30080/docs |
 | Kibana dashboard "ReviewOps - review activity" | http://localhost:5601 |
 | Jenkins | http://localhost:8090 |
 | Vault | http://localhost:8200 |
